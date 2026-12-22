@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net.Sockets;
-using System.Text;
 
 namespace WinKSinkSender;
 
@@ -28,10 +27,12 @@ internal sealed class MonitorItem
 internal sealed class MainForm : Form
 {
     private readonly ComboBox _monitorBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 440 };
-    private readonly TextBox _ipBox = new() { Width = 220, Text = "192.168.0.100" };
-    private readonly NumericUpDown _portBox = new() { Minimum = 1, Maximum = 65535, Value = 9000, Width = 90 };
-    private readonly ComboBox _fpsBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
-    private readonly ComboBox _bitrateBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
+    private readonly TextBox _ipBox = new() { Width = 175, Text = "192.168.0.100" };
+    private readonly NumericUpDown _portBox = new() { Minimum = 1, Maximum = 65535, Value = 9000, Width = 75 };
+    private readonly Button _usbBtn = new() { Text = "USB-C", Width = 70, Height = 26 };
+    private readonly ComboBox _captureBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 290 };
+    private readonly ComboBox _fpsBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 80 };
+    private readonly ComboBox _bitrateBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
     private readonly ComboBox _encoderBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
     private readonly Button _toggleBtn = new() { Text = "Iniciar transmissão", Width = 200, Height = 38 };
     private readonly Button _refreshBtn = new() { Text = "Atualizar monitores", Width = 150, Height = 32 };
@@ -54,20 +55,27 @@ internal sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "Win+K Sink Sender — Monitor Colorido (Zero ADM)";
+        Text = "Win+K Sink Sender — Ultra-Low Latency (Zero ADM)";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(560, 440);
-        Size = new Size(600, 470);
+        MinimumSize = new Size(600, 480);
+        Size = new Size(640, 510);
         BackColor = Color.FromArgb(20, 24, 31);
         ForeColor = Color.White;
         Font = new Font("Segoe UI", 9.5f);
 
         LoadSavedIp();
 
+        _captureBox.Items.AddRange(new object[]
+        {
+            "DXGI (ddagrab — ideal p/ spacedesk)",
+            "GDI (gdigrab — ideal p/ HDMI)"
+        });
+        _captureBox.SelectedIndex = 0;
+
         _fpsBox.Items.AddRange(new object[] { 60, 30, 90, 120 });
         _fpsBox.SelectedIndex = 0;
 
-        _bitrateBox.Items.AddRange(new object[] { "12M", "8M", "18M", "25M", "6M" });
+        _bitrateBox.Items.AddRange(new object[] { "10M", "6M", "14M", "20M", "4M" });
         _bitrateBox.SelectedIndex = 0;
 
         _encoderBox.Items.AddRange(new object[]
@@ -79,6 +87,12 @@ internal sealed class MainForm : Form
             "h264_amf (AMD)"
         });
         _encoderBox.SelectedIndex = 0;
+
+        _usbBtn.BackColor = Color.FromArgb(35, 134, 54);
+        _usbBtn.ForeColor = Color.White;
+        _usbBtn.FlatStyle = FlatStyle.Flat;
+        _usbBtn.FlatAppearance.BorderSize = 0;
+        _usbBtn.Click += (_, _) => SetupUsbMode();
 
         _toggleBtn.BackColor = Color.FromArgb(47, 129, 247);
         _toggleBtn.ForeColor = Color.White;
@@ -97,36 +111,38 @@ internal sealed class MainForm : Form
             AutoSize = true,
             Padding = new Padding(16),
             ColumnCount = 2,
-            RowCount = 5
+            RowCount = 6
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
         layout.Controls.Add(new Label { Text = "Monitor:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
-        var monRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-        monRow.Controls.Add(_monitorBox);
-        layout.Controls.Add(monRow, 1, 0);
+        layout.Controls.Add(_monitorBox, 1, 0);
 
-        layout.Controls.Add(new Label { Text = "IP do Tablet:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
+        layout.Controls.Add(new Label { Text = "Captura:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
+        layout.Controls.Add(_captureBox, 1, 1);
+
+        layout.Controls.Add(new Label { Text = "IP do Tablet:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 2);
         var ipRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         ipRow.Controls.Add(_ipBox);
-        ipRow.Controls.Add(new Label { Text = "Porta:", AutoSize = true, Padding = new Padding(8, 5, 0, 0) });
+        ipRow.Controls.Add(new Label { Text = "Porta:", AutoSize = true, Padding = new Padding(6, 5, 0, 0) });
         ipRow.Controls.Add(_portBox);
-        layout.Controls.Add(ipRow, 1, 1);
+        ipRow.Controls.Add(_usbBtn);
+        layout.Controls.Add(ipRow, 1, 2);
 
-        layout.Controls.Add(new Label { Text = "FPS / Bitrate:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 2);
+        layout.Controls.Add(new Label { Text = "FPS / Bitrate:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 3);
         var qualRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         qualRow.Controls.Add(_fpsBox);
         qualRow.Controls.Add(_bitrateBox);
-        layout.Controls.Add(qualRow, 1, 2);
+        layout.Controls.Add(qualRow, 1, 3);
 
-        layout.Controls.Add(new Label { Text = "Encoder:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 3);
-        layout.Controls.Add(_encoderBox, 1, 3);
+        layout.Controls.Add(new Label { Text = "Encoder:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 4);
+        layout.Controls.Add(_encoderBox, 1, 4);
 
         var btnRow = new FlowLayoutPanel { AutoSize = true, Padding = new Padding(0, 8, 0, 0) };
         btnRow.Controls.Add(_toggleBtn);
         btnRow.Controls.Add(_refreshBtn);
-        layout.Controls.Add(btnRow, 1, 4);
+        layout.Controls.Add(btnRow, 1, 5);
 
         var statusPanel = new Panel { Dock = DockStyle.Top, Height = 28, Padding = new Padding(16, 2, 16, 2) };
         _statusLabel.ForeColor = Color.FromArgb(63, 185, 80);
@@ -141,6 +157,46 @@ internal sealed class MainForm : Form
 
         LoadMonitors();
         FormClosing += (_, _) => StopStreaming();
+    }
+
+    private void SetupUsbMode()
+    {
+        var port = (int)_portBox.Value;
+        _ipBox.Text = "127.0.0.1";
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "adb",
+                Arguments = $"reverse tcp:{port} tcp:{port}",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc != null)
+            {
+                proc.WaitForExit(3000);
+                var stdout = proc.StandardOutput.ReadToEnd().Trim();
+                var stderr = proc.StandardError.ReadToEnd().Trim();
+                if (proc.ExitCode == 0)
+                {
+                    Log($"USB-C pronto! adb reverse tcp:{port} tcp:{port} OK. {stdout}");
+                    SetStatus("USB-C pronto (127.0.0.1)", Color.FromArgb(63, 185, 80));
+                }
+                else
+                {
+                    Log($"adb falhou: {stderr}");
+                    SetStatus("Verifique Depuração USB no tablet", Color.FromArgb(227, 179, 65));
+                }
+            }
+        }
+        catch
+        {
+            Log($"IP definido para 127.0.0.1. Instale/adicione adb ao PATH e rode: adb reverse tcp:{port} tcp:{port}");
+            SetStatus("IP=127.0.0.1 (rode adb reverse manual)", Color.FromArgb(227, 179, 65));
+        }
     }
 
     private void LoadSavedIp()
@@ -200,8 +256,9 @@ internal sealed class MainForm : Form
         var ip = _ipBox.Text.Trim();
         var port = (int)_portBox.Value;
         var fps = (int)(_fpsBox.SelectedItem ?? 60);
-        var bitrate = _bitrateBox.SelectedItem?.ToString() ?? "12M";
+        var bitrate = _bitrateBox.SelectedItem?.ToString() ?? "10M";
         var encoderChoice = _encoderBox.SelectedIndex;
+        var useDxgi = _captureBox.SelectedIndex == 0;
 
         if (string.IsNullOrWhiteSpace(ip))
         {
@@ -229,7 +286,7 @@ internal sealed class MainForm : Form
         SetStatus($"Conectando em {ip}:{port}...", Color.FromArgb(227, 179, 65));
 
         var token = _cts.Token;
-        _streamTask = Task.Run(() => RunStreamLoop(ffmpegPath, monitor, ip, port, fps, bitrate, encoderChoice, token), token);
+        _streamTask = Task.Run(() => RunStreamLoop(ffmpegPath, monitor, ip, port, fps, bitrate, encoderChoice, useDxgi, token), token);
         await Task.CompletedTask;
     }
 
@@ -241,21 +298,22 @@ internal sealed class MainForm : Form
         int fps,
         string bitrate,
         int encoderChoice,
+        bool useDxgi,
         CancellationToken token)
     {
         try
         {
             var encoder = ResolveEncoder(ffmpegPath, encoderChoice);
-            Log($"Encoder escolhido: {encoder}");
+            Log($"Encoder: {encoder} | Captura: {(useDxgi ? "DXGI (ddagrab)" : "GDI (gdigrab)")}");
 
-            using var tcp = new TcpClient { NoDelay = true, SendBufferSize = 512 * 1024 };
+            using var tcp = new TcpClient { NoDelay = true, SendBufferSize = 64 * 1024 };
             tcp.Connect(ip, port);
-            Log($"Conectado ao tablet em {ip}:{port} (TCP_NODELAY ativo)");
+            Log($"Conectado ao tablet em {ip}:{port} (TCP_NODELAY, SendBuf=64KB)");
             SetStatus($"Transmitindo {monitor.Screen.Bounds.Width}x{monitor.Screen.Bounds.Height} @ {fps} FPS ({encoder})", Color.FromArgb(63, 185, 80));
 
             using var netStream = tcp.GetStream();
 
-            var args = BuildFfmpegArgs(monitor.Screen.Bounds, fps, bitrate, encoder);
+            var args = BuildFfmpegArgs(monitor, fps, bitrate, encoder, useDxgi);
             Log($"FFmpeg: {args}");
 
             var psi = new ProcessStartInfo
@@ -279,7 +337,8 @@ internal sealed class MainForm : Form
                     {
                         var line = proc.StandardError.ReadLine();
                         if (!string.IsNullOrWhiteSpace(line) &&
-                            (line.Contains("Error") || line.Contains("error") || line.Contains("failed")))
+                            (line.Contains("Error") || line.Contains("error") || line.Contains("failed") ||
+                             line.Contains("Could not") || line.Contains("Invalid") || line.Contains("Output")))
                         {
                             Log("[ffmpeg] " + line);
                         }
@@ -289,7 +348,7 @@ internal sealed class MainForm : Form
             }, token);
 
             var stdout = proc.StandardOutput.BaseStream;
-            var buffer = new byte[32 * 1024];
+            var buffer = new byte[8 * 1024];
             while (!token.IsCancellationRequested)
             {
                 int read = stdout.Read(buffer, 0, buffer.Length);
@@ -308,22 +367,35 @@ internal sealed class MainForm : Form
         }
     }
 
-    private string BuildFfmpegArgs(Rectangle bounds, int fps, string bitrate, string encoder)
+    private string BuildFfmpegArgs(MonitorItem monitor, int fps, string bitrate, string encoder, bool useDxgi)
     {
-        // Garante largura/altura pares exigidas pelo H.264 yuv420p
+        var bounds = monitor.Screen.Bounds;
         int w = bounds.Width & ~1;
         int h = bounds.Height & ~1;
+        int gop = Math.Max(15, fps / 2);
 
         var encoderArgs = encoder switch
         {
-            "h264_nvenc" => $"-c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -rc cbr -b:v {bitrate} -maxrate {bitrate} -bufsize {bitrate} -bf 0 -g {fps}",
-            "h264_qsv" => $"-c:v h264_qsv -preset veryfast -low_power 1 -b:v {bitrate} -maxrate {bitrate} -bf 0 -g {fps}",
-            "h264_amf" => $"-c:v h264_amf -usage ultralowlatency -rc cbr -b:v {bitrate} -maxrate {bitrate} -bf 0 -g {fps}",
-            _ => $"-c:v libx264 -preset ultrafast -tune zerolatency -b:v {bitrate} -maxrate {bitrate} -bufsize {bitrate} -bf 0 -g {fps}"
+            "h264_nvenc" => $"-c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -delay 0 -rc cbr -b:v {bitrate} -maxrate {bitrate} -bufsize {bitrate} -bf 0 -g {gop}",
+            "h264_qsv" => $"-c:v h264_qsv -preset veryfast -low_power 1 -async_depth 1 -b:v {bitrate} -maxrate {bitrate} -bf 0 -g {gop}",
+            "h264_amf" => $"-c:v h264_amf -usage ultralowlatency -rc cbr -b:v {bitrate} -maxrate {bitrate} -bf 0 -g {gop}",
+            _ => $"-c:v libx264 -preset ultrafast -tune zerolatency -x264-params \"sliced-threads=1:rc-lookahead=0:sync-lookahead=0:ref=1:bframes=0:scenecut=0:repeat-headers=1\" -b:v {bitrate} -maxrate {bitrate} -bufsize {bitrate} -bf 0 -g {gop}"
         };
 
-        // gdigrab captura em cores reais usando as coordenadas exatas do monitor virtual (ex.: spacedesk Display 2)
-        return $"-fflags nobuffer -flags low_delay -f gdigrab -framerate {fps} -offset_x {bounds.X} -offset_y {bounds.Y} -video_size {w}x{h} -draw_mouse 1 -i desktop -vf format=yuv420p {encoderArgs} -f h264 -";
+        var commonOut = $"-flush_packets 1 -max_delay 0 -f h264 -";
+
+        if (useDxgi)
+        {
+            // ddagrab captura direto do compositor GPU (DWM), funcionando com monitores virtuais (spacedesk/IddCx)
+            return $"-hide_banner -fflags nobuffer+flush_packets -flags low_delay -avioflags direct -probesize 32 -analyzeduration 0 " +
+                   $"-f lavfi -i ddagrab=output_idx={monitor.Index}:framerate={fps}:draw_mouse=1 " +
+                   $"-vf hwdownload,format=bgra,format=yuv420p {encoderArgs} {commonOut}";
+        }
+
+        // gdigrab: fallback clássico excelente para monitores HDMI físicos
+        return $"-hide_banner -fflags nobuffer+flush_packets -flags low_delay -avioflags direct -probesize 32 -analyzeduration 0 " +
+               $"-f gdigrab -framerate {fps} -offset_x {bounds.X} -offset_y {bounds.Y} -video_size {w}x{h} -draw_mouse 1 -i desktop " +
+               $"-vf format=yuv420p {encoderArgs} {commonOut}";
     }
 
     private string ResolveEncoder(string ffmpegPath, int choice)

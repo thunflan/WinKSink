@@ -69,7 +69,7 @@ class DirectStreamServer(
         try {
             val server = ServerSocket().apply {
                 reuseAddress = true
-                receiveBufferSize = 512 * 1024
+                receiveBufferSize = 64 * 1024
                 bind(InetSocketAddress(port))
             }
             serverSocket = server
@@ -78,7 +78,7 @@ class DirectStreamServer(
             while (running) {
                 val sock = server.accept()
                 sock.tcpNoDelay = true
-                sock.receiveBufferSize = 512 * 1024
+                sock.receiveBufferSize = 64 * 1024
                 clientSocket = sock
                 val host = sock.inetAddress?.hostAddress ?: "windows"
                 Log.i(TAG, "Windows conectado: $host")
@@ -106,8 +106,8 @@ class DirectStreamServer(
      * ao encontrar o próximo start code (00 00 01 ou 00 00 00 01).
      */
     private fun readAnnexBStream(input: InputStream) {
-        val readBuf = ByteArray(32 * 1024)
-        val nalBuf = ByteArrayOutputStream(256 * 1024)
+        val readBuf = ByteArray(8 * 1024)
+        val nalBuf = ByteArrayOutputStream(128 * 1024)
         var zeroCount = 0
         var hasStarted = false
 

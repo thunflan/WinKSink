@@ -9,7 +9,8 @@ import com.wink.sink.stats.StreamMetrics
 
 /**
  * Decodificador H.264 de hardware com renderização zero-copy em SurfaceView.
- * Configurado com KEY_LOW_LATENCY, KEY_OPERATING_RATE máximo e KEY_PRIORITY = 0 (realtime).
+ * Ultra-baixa latência: KEY_LOW_LATENCY, KEY_OPERATING_RATE máximo, KEY_PRIORITY = 0
+ * e descarte automático de frames antigos se mais de 1 quadro já estiver pronto na fila.
  */
 class LowLatencyVideoDecoder(
     private val surface: Surface,
@@ -34,6 +35,9 @@ class LowLatencyVideoDecoder(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            }
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height)
         }
 
@@ -42,19 +46,20 @@ class LowLatencyVideoDecoder(
         decoder.start()
         codec = decoder
         started = true
-        Log.i(TAG, "MediaCodec AVC iniciado (${width}x$height, zero-copy low-latency)")
+        Log.i(TAG, "MediaCodec AVC iniciado (${width}x$height, zero-copy ultra-low-latency)")
     }
 
     /**
-     * Submete uma unidade H.264 (Annex-B) imediatamente ao decodificador e drena saídas prontas.
+     * Submete uma unidade H.264 (Annex-B) imediatamente ao decodificador e drena saídas
+     * renderizando sempre o frame mais recente (evita acúmulo de delay).
      */
     fun decodeFrame(data: ByteArray, offset: Int, length: Int, ptsUs: Long) {
         val decoder = codec ?: return
-        if (!started) return
+        if (!started || length <= 0) return
 
         val submitNs = System.nanoTime()
         try {
-            val inIndex = decoder.dequeueInputBuffer(5_000L)
+            val inIndex = decoder.dequeueInputBuffer(2_000L)
             if (inIndex >= 0) {
                 val inputBuffer = decoder.getInputBuffer(inIndex)
                 if (inputBuffer != null) {
@@ -64,13 +69,16 @@ class LowLatencyVideoDecoder(
                 }
             }
 
-            // Drena imediatamente qualquer frame pronto sem fila artificial
+            // Drena todos os frames prontos e renderiza apenas o último (buffer quase zero)
+            var latestOutIndex = -1
             while (true) {
                 val outIndex = decoder.dequeueOutputBuffer(bufferInfo, 0L)
                 when {
                     outIndex >= 0 -> {
-                        decoder.releaseOutputBuffer(outIndex, true)
-                        metrics.onFrameDecoded(System.nanoTime() - submitNs)
+                        if (latestOutIndex >= 0) {
+                            decoder.releaseOutputBuffer(latestOutIndex, false)
+                        }
+                        latestOutIndex = outIndex
                     }
                     outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val outFormat = decoder.outputFormat
@@ -81,6 +89,11 @@ class LowLatencyVideoDecoder(
                     }
                     else -> break
                 }
+            }
+
+            if (latestOutIndex >= 0) {
+                decoder.releaseOutputBuffer(latestOutIndex, true)
+                metrics.onFrameDecoded(System.nanoTime() - submitNs)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Erro ao decodificar frame: ${e.message}")
