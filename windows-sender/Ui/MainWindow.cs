@@ -1,0 +1,842 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using System.Windows.Shell;
+using LumaDesk.Audio;
+using LumaDesk.Config;
+using LumaDesk.Display;
+using LumaDesk.Network;
+using LumaDesk.Streaming;
+
+namespace LumaDesk.Ui;
+
+public sealed class MainWindow : Window
+{
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+    private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    private const int DWMWCP_ROUND = 2;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private readonly AppSettings _settings;
+    private readonly TabletDiscoveryService _discovery = new();
+    private readonly StreamingCoordinator _coordinator;
+    private readonly TrayController _tray;
+
+    private List<MonitorTarget> _monitors = [];
+    private List<TabletEndpoint> _discovered = [];
+    private List<AudioDeviceOption> _audioDevices = [];
+    private TabletEndpoint? _selectedTablet;
+    private bool _userManuallyDisconnected;
+    private bool _allowExit;
+    private bool _advancedExpanded;
+    private bool _logExpanded;
+    private bool _manualIpExpanded;
+    private bool _suppressEvents;
+
+    // UI refs
+    private readonly Ellipse _statusDot = new() { Width = 9, Height = 9, Fill = ObsidianTheme.Warning };
+    private readonly TextBlock _tabletTitle = new() { FontFamily = ObsidianTheme.UiFont, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = ObsidianTheme.TextPrimary };
+    private readonly TextBlock _tabletSubtitle = new() { FontFamily = ObsidianTheme.MonoFont, FontSize = 11.5, Foreground = ObsidianTheme.TextSecondary };
+    private readonly Border _transportBadge = new() { CornerRadius = new CornerRadius(999), Padding = new Thickness(9, 3, 9, 3), Visibility = Visibility.Collapsed };
+    private readonly TextBlock _transportBadgeText = new() { FontFamily = ObsidianTheme.UiFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold };
+    private readonly StackPanel _manualIpPanel = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
+    private readonly TextBox _ipBox = ObsidianTheme.CreateDarkTextBox("IP do tablet");
+    private readonly ComboBox _monitorCombo = ObsidianTheme.CreateDarkComboBox();
+    private readonly Button[] _qualityButtons = new Button[4];
+    private readonly Button _audioToggleBtn;
+    private readonly CheckBox _autoConnectCheck;
+    private readonly Button _heroBtn;
+    private readonly TextBlock _telemetryText = new() { FontFamily = ObsidianTheme.MonoFont, FontSize = 11.5, Foreground = ObsidianTheme.TextSecondary, HorizontalAlignment = HorizontalAlignment.Center };
+
+    // Painel avançado
+    private readonly Border _advancedPanel;
+    private readonly ComboBox _codecCombo = ObsidianTheme.CreateDarkComboBox(32);
+    private readonly ComboBox _fpsCombo = ObsidianTheme.CreateDarkComboBox(32);
+    private readonly ComboBox _latencyCombo = ObsidianTheme.CreateDarkComboBox(32);
+    private readonly ComboBox _captureCombo = ObsidianTheme.CreateDarkComboBox(32);
+    private readonly ComboBox _encoderCombo = ObsidianTheme.CreateDarkComboBox(32);
+    private readonly ComboBox _audioDeviceCombo = ObsidianTheme.CreateDarkComboBox(32);
+    private readonly CheckBox _inputCheck;
+    private readonly CheckBox _trayCheck;
+    private readonly Border _logContainer;
+    private readonly TextBox _logBox;
+
+    public MainWindow()
+    {
+        _settings = AppSettings.Load();
+        _coordinator = new StreamingCoordinator(_settings);
+        _tray = new TrayController(
+            onOpen: RestoreFromTray,
+            onToggleAudio: () => Dispatcher.Invoke(() => { _coordinator.ToggleAudio(); SyncControlsFromSettings(); }),
+            onDisconnect: () => Dispatcher.Invoke(DisconnectManually),
+            onExit: () => Dispatcher.Invoke(ExitCompletely));
+
+        Title = "LumaDesk";
+        Width = 470;
+        SizeToContent = SizeToContent.Height;
+        ResizeMode = ResizeMode.NoResize;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        WindowStyle = WindowStyle.None;
+        Background = ObsidianTheme.BgCanvas;
+        Foreground = ObsidianTheme.TextPrimary;
+        FontFamily = ObsidianTheme.UiFont;
+
+        WindowChrome.SetWindowChrome(this, new WindowChrome
+        {
+            CaptionHeight = 46,
+            CornerRadius = new CornerRadius(14),
+            GlassFrameThickness = new Thickness(0),
+            ResizeBorderThickness = new Thickness(0),
+            UseAeroCaptionButtons = false
+        });
+
+        _audioToggleBtn = ObsidianTheme.CreateRoundedButton(
+            "Áudio: OFF",
+            ObsidianTheme.BgElevated,
+            ObsidianTheme.TextSecondary,
+            cornerRadius: 10,
+            padding: new Thickness(12, 7, 12, 7),
+            border: ObsidianTheme.BorderSubtle,
+            fontSize: 12);
+        _audioToggleBtn.Click += (_, _) =>
+        {
+            _coordinator.ToggleAudio();
+            SyncControlsFromSettings();
+        };
+
+        _autoConnectCheck = ObsidianTheme.CreateDarkCheckBox("Auto-conectar", _settings.AutoConnect);
+        _autoConnectCheck.Checked += (_, _) => SavePref(() => _settings.AutoConnect = true);
+        _autoConnectCheck.Unchecked += (_, _) => SavePref(() => _settings.AutoConnect = false);
+
+        _heroBtn = ObsidianTheme.CreateRoundedButton(
+            "Aguardando tablet...",
+            ObsidianTheme.AccentHero,
+            ObsidianTheme.BgCanvas,
+            cornerRadius: 12,
+            padding: new Thickness(0, 12, 0, 12),
+            fontSize: 14,
+            weight: FontWeights.SemiBold);
+        _heroBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _heroBtn.Click += (_, _) => OnHeroClicked();
+
+        _inputCheck = ObsidianTheme.CreateDarkCheckBox("Aceitar toque, caneta e teclado do tablet", _settings.InputEnabled);
+        _inputCheck.Checked += (_, _) => SavePref(() => _settings.InputEnabled = true);
+        _inputCheck.Unchecked += (_, _) => SavePref(() => _settings.InputEnabled = false);
+
+        _trayCheck = ObsidianTheme.CreateDarkCheckBox("Minimizar para a bandeja ao transmitir/fechar", _settings.MinimizeToTray);
+        _trayCheck.Checked += (_, _) => SavePref(() => _settings.MinimizeToTray = true);
+        _trayCheck.Unchecked += (_, _) => SavePref(() => _settings.MinimizeToTray = false);
+
+        _logBox = new TextBox
+        {
+            IsReadOnly = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Background = ObsidianTheme.BgCanvas,
+            Foreground = ObsidianTheme.TextSecondary,
+            BorderThickness = new Thickness(0),
+            FontFamily = ObsidianTheme.MonoFont,
+            FontSize = 11,
+            Height = 120
+        };
+        _logContainer = new Border
+        {
+            Background = ObsidianTheme.BgCanvas,
+            BorderBrush = ObsidianTheme.BorderSubtle,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(8),
+            Margin = new Thickness(0, 8, 0, 0),
+            Visibility = Visibility.Collapsed,
+            Child = _logBox
+        };
+
+        _advancedPanel = BuildAdvancedPanel();
+
+        var outerBorder = new Border
+        {
+            Background = ObsidianTheme.BgCanvas,
+            BorderBrush = ObsidianTheme.BorderSubtle,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Child = BuildRootLayout()
+        };
+        Content = outerBorder;
+
+        PopulateOptions();
+        LoadMonitors();
+        LoadAudioDevices();
+        SyncControlsFromSettings();
+        UpdateTabletCardUI();
+
+        _discovery.DevicesUpdated += list => Dispatcher.Invoke(() => OnDevicesUpdated(list));
+        _coordinator.StateChanged += snap => Dispatcher.Invoke(() => OnSessionStateChanged(snap));
+        _coordinator.LogLine += line => Dispatcher.Invoke(() => AppendLog(line));
+        _coordinator.RemoteSettingsChanged += () => Dispatcher.Invoke(SyncControlsFromSettings);
+
+        SourceInitialized += (_, _) => ApplyWindowChromeHints();
+        Closing += OnWindowClosing;
+        Closed += (_, _) => Cleanup();
+
+        _discovery.Start();
+        AppendLog("[LumaDesk] Pronto • modo 100% Zero-ADM ativo.");
+    }
+
+    private UIElement BuildRootLayout()
+    {
+        var stack = new StackPanel { Margin = new Thickness(18, 12, 18, 18) };
+
+        // 1. Barra de título minimalista
+        var titleBar = new Grid { Height = 36, Margin = new Thickness(0, 0, 0, 12) };
+        titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var brandRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        brandRow.Children.Add(_statusDot);
+        brandRow.Children.Add(new TextBlock
+        {
+            Text = "LumaDesk",
+            FontSize = 15,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = ObsidianTheme.TextPrimary,
+            Margin = new Thickness(9, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        brandRow.Children.Add(new Border
+        {
+            Background = ObsidianTheme.BgElevated,
+            BorderBrush = ObsidianTheme.BorderSubtle,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(8, 2, 8, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = "Zero ADM",
+                FontSize = 10,
+                FontWeight = FontWeights.Medium,
+                Foreground = ObsidianTheme.TextMuted
+            }
+        });
+        titleBar.Children.Add(brandRow);
+
+        var winButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        WindowChrome.SetIsHitTestVisibleInChrome(winButtons, true);
+
+        var gearBtn = CreateCaptionButton("⚙", "Ajustes avançados");
+        gearBtn.Click += (_, _) =>
+        {
+            _advancedExpanded = !_advancedExpanded;
+            _advancedPanel.Visibility = _advancedExpanded ? Visibility.Visible : Visibility.Collapsed;
+        };
+        var minBtn = CreateCaptionButton("—", "Minimizar");
+        minBtn.Click += (_, _) => WindowState = WindowState.Minimized;
+        var closeBtn = CreateCaptionButton("✕", _settings.MinimizeToTray ? "Ocultar na bandeja" : "Fechar");
+        closeBtn.Click += (_, _) => Close();
+
+        winButtons.Children.Add(gearBtn);
+        winButtons.Children.Add(minBtn);
+        winButtons.Children.Add(closeBtn);
+        Grid.SetColumn(winButtons, 1);
+        titleBar.Children.Add(winButtons);
+        stack.Children.Add(titleBar);
+
+        // 2. Card do Tablet (Auto-descoberta + IP manual recolhível)
+        var tabletStack = new StackPanel();
+        var tabletTop = new Grid();
+        tabletTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        tabletTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var tabletInfo = new StackPanel();
+        tabletInfo.Children.Add(ObsidianTheme.CreateSectionLabel("Tablet"));
+        tabletInfo.Children.Add(_tabletTitle);
+        tabletInfo.Children.Add(_tabletSubtitle);
+        tabletTop.Children.Add(tabletInfo);
+
+        var tabletActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _transportBadge.Child = _transportBadgeText;
+        tabletActions.Children.Add(_transportBadge);
+
+        var manualBtn = ObsidianTheme.CreateRoundedButton(
+            "IP",
+            ObsidianTheme.BgElevated,
+            ObsidianTheme.TextSecondary,
+            cornerRadius: 8,
+            padding: new Thickness(9, 4, 9, 4),
+            border: ObsidianTheme.BorderSubtle,
+            fontSize: 11);
+        manualBtn.Margin = new Thickness(8, 0, 0, 0);
+        manualBtn.ToolTip = "Digitar IP manualmente";
+        manualBtn.Click += (_, _) =>
+        {
+            _manualIpExpanded = !_manualIpExpanded;
+            _manualIpPanel.Visibility = _manualIpExpanded ? Visibility.Visible : Visibility.Collapsed;
+        };
+        tabletActions.Children.Add(manualBtn);
+        Grid.SetColumn(tabletActions, 1);
+        tabletTop.Children.Add(tabletActions);
+        tabletStack.Children.Add(tabletTop);
+
+        _ipBox.Width = 220;
+        _ipBox.Text = _settings.LastIp;
+        _ipBox.Margin = new Thickness(0, 0, 8, 0);
+        var applyIpBtn = ObsidianTheme.CreateRoundedButton(
+            "Usar IP",
+            ObsidianTheme.AccentSoft,
+            ObsidianTheme.Accent,
+            cornerRadius: 8,
+            padding: new Thickness(12, 6, 12, 6),
+            fontSize: 12);
+        applyIpBtn.Click += (_, _) => ApplyManualIp();
+        _manualIpPanel.Children.Add(_ipBox);
+        _manualIpPanel.Children.Add(applyIpBtn);
+        tabletStack.Children.Add(_manualIpPanel);
+
+        stack.Children.Add(WrapMargin(ObsidianTheme.CreateCard(tabletStack), 0, 0, 0, 10));
+
+        // 3. Card do Monitor
+        var monStack = new StackPanel();
+        monStack.Children.Add(ObsidianTheme.CreateSectionLabel("Monitor para estender"));
+        var monRow = new Grid();
+        monRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        monRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _monitorCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            if (_monitorCombo.SelectedItem is MonitorTarget m && _coordinator.IsConnected)
+                _coordinator.UpdateMonitor(m);
+        };
+        monRow.Children.Add(_monitorCombo);
+
+        var refreshBtn = ObsidianTheme.CreateRoundedButton(
+            "↻",
+            ObsidianTheme.BgElevated,
+            ObsidianTheme.TextSecondary,
+            cornerRadius: 9,
+            padding: new Thickness(11, 0, 11, 0),
+            border: ObsidianTheme.BorderSubtle,
+            fontSize: 15);
+        refreshBtn.Height = 34;
+        refreshBtn.Margin = new Thickness(8, 0, 0, 0);
+        refreshBtn.ToolTip = "Atualizar lista de monitores";
+        refreshBtn.Click += (_, _) => { LoadMonitors(); LoadAudioDevices(); };
+        Grid.SetColumn(refreshBtn, 1);
+        monRow.Children.Add(refreshBtn);
+        monStack.Children.Add(monRow);
+
+        stack.Children.Add(WrapMargin(ObsidianTheme.CreateCard(monStack), 0, 0, 0, 10));
+
+        // 4. Barra rápida: Qualidade + Áudio + Auto-conectar
+        var quickCardStack = new StackPanel();
+        var qualHeader = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+        qualHeader.Children.Add(ObsidianTheme.CreateSectionLabel("Qualidade"));
+        quickCardStack.Children.Add(qualHeader);
+
+        var qualGrid = new UniformGridCompat();
+        for (int i = 0; i < AppSettings.QualityPresets.Length; i++)
+        {
+            int idx = i;
+            var btn = ObsidianTheme.CreateRoundedButton(
+                AppSettings.QualityPresets[i].Label,
+                ObsidianTheme.BgElevated,
+                ObsidianTheme.TextSecondary,
+                cornerRadius: 9,
+                padding: new Thickness(0, 7, 0, 7),
+                border: ObsidianTheme.BorderSubtle,
+                fontSize: 12);
+            btn.Margin = new Thickness(i == 0 ? 0 : 4, 0, i == 3 ? 0 : 4, 0);
+            btn.Click += (_, _) =>
+            {
+                _settings.QualityIndex = idx;
+                _settings.Save();
+                SyncControlsFromSettings();
+                _coordinator.ApplyLiveSettings();
+            };
+            _qualityButtons[i] = btn;
+            qualGrid.Add(btn);
+        }
+        quickCardStack.Children.Add(qualGrid.Element);
+
+        var subQuickRow = new Grid { Margin = new Thickness(0, 11, 0, 0) };
+        subQuickRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        subQuickRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        subQuickRow.Children.Add(_audioToggleBtn);
+        _autoConnectCheck.HorizontalAlignment = HorizontalAlignment.Right;
+        _autoConnectCheck.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(_autoConnectCheck, 1);
+        subQuickRow.Children.Add(_autoConnectCheck);
+        quickCardStack.Children.Add(subQuickRow);
+
+        stack.Children.Add(WrapMargin(ObsidianTheme.CreateCard(quickCardStack, new Thickness(16, 12, 16, 12)), 0, 0, 0, 12));
+
+        // 5. Botão principal + Telemetria
+        stack.Children.Add(_heroBtn);
+        _telemetryText.Margin = new Thickness(0, 9, 0, 0);
+        stack.Children.Add(_telemetryText);
+
+        // 6. Painel expansível de Ajustes Avançados
+        stack.Children.Add(_advancedPanel);
+
+        return stack;
+    }
+
+    private Border BuildAdvancedPanel()
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(ObsidianTheme.CreateSectionLabel("Ajustes avançados"));
+
+        var grid = new Grid { Margin = new Thickness(0, 2, 0, 10) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int r = 0; r < 4; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        AddLabeled(grid, 0, 0, "Codec", _codecCombo);
+        AddLabeled(grid, 0, 2, "FPS", _fpsCombo);
+        AddLabeled(grid, 1, 0, "Latência", _latencyCombo);
+        AddLabeled(grid, 1, 2, "Captura", _captureCombo);
+        AddLabeled(grid, 2, 0, "Encoder", _encoderCombo);
+        AddLabeled(grid, 2, 2, "Saída de áudio", _audioDeviceCombo);
+        panel.Children.Add(grid);
+
+        _inputCheck.Margin = new Thickness(0, 2, 0, 6);
+        _trayCheck.Margin = new Thickness(0, 0, 0, 10);
+        panel.Children.Add(_inputCheck);
+        panel.Children.Add(_trayCheck);
+
+        var toolsRow = new StackPanel { Orientation = Orientation.Horizontal };
+        var adbBtn = ObsidianTheme.CreateRoundedButton(
+            "USB ADB",
+            ObsidianTheme.BgElevated,
+            ObsidianTheme.TextSecondary,
+            cornerRadius: 8,
+            padding: new Thickness(12, 6, 12, 6),
+            border: ObsidianTheme.BorderSubtle,
+            fontSize: 11.5);
+        adbBtn.Click += (_, _) =>
+        {
+            if (_discovery.TrySetupAdbForward(_settings.Port, _settings.Port + 1, out var detail))
+            {
+                AppendLog($"[ADB] {detail}");
+                SetManualEndpoint("127.0.0.1", TabletTransportKind.UsbAdb, "Tablet (USB ADB)");
+            }
+            else
+            {
+                AppendLog($"[ADB] {detail}");
+            }
+        };
+
+        var diagBtn = ObsidianTheme.CreateRoundedButton(
+            "Diagnóstico",
+            ObsidianTheme.BgElevated,
+            ObsidianTheme.TextSecondary,
+            cornerRadius: 8,
+            padding: new Thickness(12, 6, 12, 6),
+            border: ObsidianTheme.BorderSubtle,
+            fontSize: 11.5);
+        diagBtn.Margin = new Thickness(8, 0, 0, 0);
+        diagBtn.Click += (_, _) =>
+        {
+            _logExpanded = !_logExpanded;
+            _logContainer.Visibility = _logExpanded ? Visibility.Visible : Visibility.Collapsed;
+        };
+
+        toolsRow.Children.Add(adbBtn);
+        toolsRow.Children.Add(diagBtn);
+        panel.Children.Add(toolsRow);
+        panel.Children.Add(_logContainer);
+
+        return new Border
+        {
+            Background = ObsidianTheme.BgSurface,
+            BorderBrush = ObsidianTheme.BorderSubtle,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(16, 14, 16, 14),
+            Margin = new Thickness(0, 12, 0, 0),
+            Visibility = Visibility.Collapsed,
+            Child = panel
+        };
+    }
+
+    private void PopulateOptions()
+    {
+        _codecCombo.Items.Add("H.264 (Universal)");
+        _codecCombo.Items.Add("HEVC (H.265 — Nítido)");
+        _codecCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _settings.Codec = _codecCombo.SelectedIndex == 1 ? "hevc" : "h264";
+            _settings.Save();
+            _coordinator.ApplyLiveSettings();
+        };
+
+        foreach (var fps in new[] { 30, 60, 90, 120 }) _fpsCombo.Items.Add($"{fps} FPS");
+        _fpsCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            var values = new[] { 30, 60, 90, 120 };
+            _settings.Fps = values[Math.Clamp(_fpsCombo.SelectedIndex, 0, 3)];
+            _settings.Save();
+            _coordinator.ApplyLiveSettings();
+        };
+
+        _latencyCombo.Items.Add("Zero (Direto)");
+        _latencyCombo.Items.Add("Equilibrado");
+        _latencyCombo.Items.Add("Estável");
+        _latencyCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _settings.LatencyMode = Math.Clamp(_latencyCombo.SelectedIndex, 0, 2);
+            _settings.Save();
+            _coordinator.ApplyLiveSettings();
+        };
+
+        _captureCombo.Items.Add("Auto (DXGI → GDI)");
+        _captureCombo.Items.Add("DXGI (ddagrab)");
+        _captureCombo.Items.Add("GDI (gdigrab)");
+        _captureCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _settings.CaptureMode = Math.Clamp(_captureCombo.SelectedIndex, 0, 2);
+            _settings.Save();
+            _coordinator.ApplyLiveSettings();
+        };
+
+        _encoderCombo.Items.Add("Auto (GPU → CPU)");
+        _encoderCombo.Items.Add("NVENC (NVIDIA)");
+        _encoderCombo.Items.Add("QSV (Intel)");
+        _encoderCombo.Items.Add("AMF (AMD)");
+        _encoderCombo.Items.Add("CPU (x264/x265)");
+        _encoderCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _settings.EncoderChoice = Math.Clamp(_encoderCombo.SelectedIndex, 0, 4);
+            _settings.Save();
+            _coordinator.ApplyLiveSettings();
+        };
+
+        _audioDeviceCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            if (_audioDeviceCombo.SelectedItem is AudioDeviceOption opt)
+            {
+                _settings.AudioDeviceId = opt.Id;
+                _settings.Save();
+                _coordinator.ApplyLiveSettings();
+            }
+        };
+    }
+
+    private void LoadMonitors()
+    {
+        _suppressEvents = true;
+        _monitors = MonitorEnumerator.GetMonitors();
+        _monitorCombo.Items.Clear();
+        int preferred = 0;
+        for (int i = 0; i < _monitors.Count; i++)
+        {
+            _monitorCombo.Items.Add(_monitors[i]);
+            if (!_monitors[i].IsPrimary && preferred == 0) preferred = i;
+        }
+        if (_monitorCombo.Items.Count > 0) _monitorCombo.SelectedIndex = preferred;
+        _suppressEvents = false;
+    }
+
+    private void LoadAudioDevices()
+    {
+        _suppressEvents = true;
+        _audioDevices = WasapiAudioStreamer.ListRenderDevices();
+        _audioDeviceCombo.Items.Clear();
+        int selected = 0;
+        for (int i = 0; i < _audioDevices.Count; i++)
+        {
+            _audioDeviceCombo.Items.Add(_audioDevices[i]);
+            if (_audioDevices[i].Id == _settings.AudioDeviceId) selected = i;
+        }
+        if (_audioDeviceCombo.Items.Count > 0) _audioDeviceCombo.SelectedIndex = selected;
+        _suppressEvents = false;
+    }
+
+    private void SyncControlsFromSettings()
+    {
+        _suppressEvents = true;
+        for (int i = 0; i < _qualityButtons.Length; i++)
+        {
+            bool active = i == _settings.QualityIndex;
+            _qualityButtons[i].Background = active ? ObsidianTheme.AccentSoft : ObsidianTheme.BgElevated;
+            _qualityButtons[i].Foreground = active ? ObsidianTheme.Accent : ObsidianTheme.TextSecondary;
+            _qualityButtons[i].BorderBrush = active ? ObsidianTheme.Accent : ObsidianTheme.BorderSubtle;
+        }
+
+        _audioToggleBtn.Content = _settings.AudioEnabled ? "Áudio: ON" : "Áudio: OFF";
+        _audioToggleBtn.Background = _settings.AudioEnabled ? ObsidianTheme.AccentSoft : ObsidianTheme.BgElevated;
+        _audioToggleBtn.Foreground = _settings.AudioEnabled ? ObsidianTheme.Accent : ObsidianTheme.TextSecondary;
+        _audioToggleBtn.BorderBrush = _settings.AudioEnabled ? ObsidianTheme.Accent : ObsidianTheme.BorderSubtle;
+
+        _autoConnectCheck.IsChecked = _settings.AutoConnect;
+        _inputCheck.IsChecked = _settings.InputEnabled;
+        _trayCheck.IsChecked = _settings.MinimizeToTray;
+        _codecCombo.SelectedIndex = string.Equals(_settings.Codec, "hevc", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        _fpsCombo.SelectedIndex = Array.IndexOf([30, 60, 90, 120], _settings.Fps) is var fi and >= 0 ? fi : 1;
+        _latencyCombo.SelectedIndex = Math.Clamp(_settings.LatencyMode, 0, 2);
+        _captureCombo.SelectedIndex = Math.Clamp(_settings.CaptureMode, 0, 2);
+        _encoderCombo.SelectedIndex = Math.Clamp(_settings.EncoderChoice, 0, 4);
+        _suppressEvents = false;
+    }
+
+    private void OnDevicesUpdated(List<TabletEndpoint> devices)
+    {
+        _discovered = devices;
+        if (devices.Count > 0)
+        {
+            // Se o usuário já está usando manual e não achou melhor, mantém; se achou USB-C prioriza
+            var best = devices[0];
+            if (_selectedTablet == null || _selectedTablet.Transport != TabletTransportKind.Manual ||
+                best.Transport is TabletTransportKind.UsbTethering or TabletTransportKind.UsbAdb)
+            {
+                _selectedTablet = best;
+                _ipBox.Text = best.Ip;
+            }
+        }
+        else if (_selectedTablet?.Transport != TabletTransportKind.Manual)
+        {
+            _selectedTablet = null;
+        }
+
+        UpdateTabletCardUI();
+
+        if (_settings.AutoConnect && !_userManuallyDisconnected && !_coordinator.IsActive && _selectedTablet != null)
+        {
+            StartSelectedSession(autoTriggered: true);
+        }
+    }
+
+    private void UpdateTabletCardUI()
+    {
+        if (_selectedTablet != null)
+        {
+            _tabletTitle.Text = _selectedTablet.DeviceName;
+            _tabletSubtitle.Text = $"{_selectedTablet.Ip}:{_selectedTablet.MediaPort}" +
+                (_selectedTablet.ScreenSize != "—" ? $" • {_selectedTablet.ScreenSize}" : "");
+            _transportBadge.Visibility = Visibility.Visible;
+            bool isUsb = _selectedTablet.Transport is TabletTransportKind.UsbTethering or TabletTransportKind.UsbAdb;
+            _transportBadge.Background = isUsb ? ObsidianTheme.AccentSoft : ObsidianTheme.BgElevated;
+            _transportBadgeText.Foreground = isUsb ? ObsidianTheme.Accent : ObsidianTheme.TextSecondary;
+            _transportBadgeText.Text = _selectedTablet.TransportLabel;
+
+            if (!_coordinator.IsActive)
+            {
+                _heroBtn.Content = "Conectar agora";
+                _heroBtn.IsEnabled = true;
+                _heroBtn.Background = ObsidianTheme.AccentHero;
+                _heroBtn.Foreground = ObsidianTheme.BgCanvas;
+            }
+        }
+        else
+        {
+            _tabletTitle.Text = "Aguardando tablet...";
+            _tabletSubtitle.Text = "Conecte o cabo USB-C (Ancoragem USB) ou abra o LumaDesk no Wi-Fi";
+            _transportBadge.Visibility = Visibility.Collapsed;
+
+            if (!_coordinator.IsActive)
+            {
+                _heroBtn.Content = string.IsNullOrWhiteSpace(_settings.LastIp) ? "Procurando tablet..." : $"Conectar em {_settings.LastIp}";
+                _heroBtn.IsEnabled = !string.IsNullOrWhiteSpace(_settings.LastIp);
+                _heroBtn.Background = ObsidianTheme.BgElevated;
+                _heroBtn.Foreground = ObsidianTheme.TextSecondary;
+            }
+        }
+    }
+
+    private void ApplyManualIp()
+    {
+        var ip = _ipBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(ip)) return;
+        SetManualEndpoint(ip, TabletTransportKind.Manual, "Tablet (IP manual)");
+        _manualIpExpanded = false;
+        _manualIpPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void SetManualEndpoint(string ip, TabletTransportKind kind, string name)
+    {
+        _selectedTablet = new TabletEndpoint(name, ip, _settings.Port, _settings.Port + 1, "—", true, kind);
+        _settings.LastIp = ip;
+        _settings.Save();
+        _userManuallyDisconnected = false;
+        UpdateTabletCardUI();
+    }
+
+    private void OnHeroClicked()
+    {
+        if (_coordinator.IsActive)
+        {
+            DisconnectManually();
+            return;
+        }
+
+        _userManuallyDisconnected = false;
+        if (_selectedTablet == null && !string.IsNullOrWhiteSpace(_settings.LastIp))
+        {
+            SetManualEndpoint(_settings.LastIp, TabletTransportKind.Manual, "Último tablet");
+        }
+        StartSelectedSession(autoTriggered: false);
+    }
+
+    private void StartSelectedSession(bool autoTriggered)
+    {
+        if (_selectedTablet == null) return;
+        if (_monitorCombo.SelectedItem is not MonitorTarget monitor)
+        {
+            LoadMonitors();
+            monitor = _monitors.FirstOrDefault()!;
+            if (monitor == null) return;
+        }
+
+        _settings.LastIp = _selectedTablet.Ip;
+        _settings.Save();
+        _coordinator.StartSession(monitor, _selectedTablet.Ip, _selectedTablet.MediaPort, _selectedTablet.TransportLabel);
+
+        if (_settings.MinimizeToTray && !autoTriggered)
+        {
+            Hide();
+            _tray.ShowBalloon("LumaDesk", $"Conectando em {_selectedTablet.DeviceName} ({_selectedTablet.TransportLabel})");
+        }
+    }
+
+    private void DisconnectManually()
+    {
+        _userManuallyDisconnected = true;
+        _coordinator.StopSession();
+        UpdateTabletCardUI();
+    }
+
+    private void OnSessionStateChanged(SessionSnapshot snap)
+    {
+        _statusDot.Fill = snap.IsConnected
+            ? ObsidianTheme.Success
+            : (snap.IsActive ? ObsidianTheme.Warning : ObsidianTheme.TextMuted);
+
+        if (snap.IsActive)
+        {
+            _heroBtn.Content = "Desconectar";
+            _heroBtn.IsEnabled = true;
+            _heroBtn.Background = ObsidianTheme.DangerSoft;
+            _heroBtn.Foreground = ObsidianTheme.Danger;
+        }
+        else
+        {
+            UpdateTabletCardUI();
+        }
+
+        _telemetryText.Text = string.IsNullOrEmpty(snap.TelemetryText) ? snap.StatusText : snap.TelemetryText;
+        _tray.UpdateState(snap.StatusText, snap.IsConnected, snap.AudioEnabled);
+
+        if (snap.IsConnected && _settings.MinimizeToTray && IsVisible)
+        {
+            Hide();
+            _tray.ShowBalloon("LumaDesk conectado", snap.TelemetryText);
+        }
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private void ExitCompletely()
+    {
+        _allowExit = true;
+        Close();
+        System.Windows.Application.Current.Shutdown();
+    }
+
+    private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (!_allowExit && (_settings.MinimizeToTray || _coordinator.IsActive))
+        {
+            e.Cancel = true;
+            Hide();
+        }
+    }
+
+    private void Cleanup()
+    {
+        _discovery.Dispose();
+        _coordinator.Dispose();
+        _tray.Dispose();
+    }
+
+    private void AppendLog(string line)
+    {
+        _logBox.AppendText(line + Environment.NewLine);
+        if (_logBox.Text.Length > 12000)
+        {
+            _logBox.Text = _logBox.Text[^8000..];
+        }
+        _logBox.ScrollToEnd();
+    }
+
+    private void SavePref(Action mutate)
+    {
+        mutate();
+        _settings.Save();
+    }
+
+    private void ApplyWindowChromeHints()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            int dark = 1;
+            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            int round = DWMWCP_ROUND;
+            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+        }
+        catch { }
+    }
+
+    private static Button CreateCaptionButton(string glyph, string tip)
+    {
+        var btn = ObsidianTheme.CreateRoundedButton(
+            glyph,
+            Brushes.Transparent,
+            ObsidianTheme.TextSecondary,
+            cornerRadius: 7,
+            padding: new Thickness(9, 4, 9, 4),
+            fontSize: 12);
+        btn.ToolTip = tip;
+        return btn;
+    }
+
+    private static void AddLabeled(Grid grid, int row, int col, string label, UIElement ctrl)
+    {
+        var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+        sp.Children.Add(ObsidianTheme.CreateSectionLabel(label));
+        sp.Children.Add(ctrl);
+        Grid.SetRow(sp, row);
+        Grid.SetColumn(sp, col);
+        grid.Children.Add(sp);
+    }
+
+    private static FrameworkElement WrapMargin(FrameworkElement el, double l, double t, double r, double b)
+    {
+        el.Margin = new Thickness(l, t, r, b);
+        return el;
+    }
+
+    private sealed class UniformGridCompat
+    {
+        public System.Windows.Controls.Primitives.UniformGrid Element { get; } = new() { Rows = 1, Columns = 4 };
+        public void Add(UIElement el) => Element.Children.Add(el);
+    }
+}

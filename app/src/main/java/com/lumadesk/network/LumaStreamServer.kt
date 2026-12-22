@@ -1,0 +1,243 @@
+package com.lumadesk.network
+
+import android.util.Log
+import android.view.Surface
+import com.lumadesk.media.LowLatencyAudioPlayer
+import com.lumadesk.media.LowLatencyVideoDecoder
+import com.lumadesk.protocol.LumaFrameProtocol
+import com.lumadesk.stats.StreamMetrics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.DataInputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+
+/**
+ * Servidor TCP :9000 do protocolo LumaFrame v1.
+ *
+ * - Cacheia StreamConfig, VIDEO_CONFIG (SPS/PPS/VPS) e último keyframe IDR para
+ *   renderização imediata quando a SurfaceView monta (ou após alternar de app/rotacionar).
+ * - Recria o MediaCodec de forma limpa ao receber novo STREAM_CONFIG no mesmo socket TCP.
+ */
+class LumaStreamServer(
+    private val port: Int = LumaFrameProtocol.DEFAULT_MEDIA_PORT,
+    private val metrics: StreamMetrics,
+    private val audioPlayer: LowLatencyAudioPlayer,
+    private val onClientConnected: (host: String, transport: String) -> Unit,
+    private val onClientDisconnected: (reason: String) -> Unit,
+    private val onKeyframeNeeded: () -> Unit
+) {
+    companion object {
+        const val TAG = "LumaStreamServer"
+        private const val SO_TIMEOUT_MS = 6_000
+    }
+
+    @Volatile private var running = false
+    @Volatile private var latencyMode: Int = 0
+
+    private val decoderLock = Any()
+    private var activeSurface: Surface? = null
+    private var videoDecoder: LowLatencyVideoDecoder? = null
+    private var currentConfig: LumaFrameProtocol.StreamConfig =
+        LumaFrameProtocol.StreamConfig(codec = "h264", width = 1920, height = 1080, fps = 60)
+    private var cachedVideoConfig: ByteArray? = null
+    private var cachedKeyframe: ByteArray? = null
+    private var cachedKeyframePtsUs: Long = 0L
+
+    private var serverSocket: ServerSocket? = null
+    private var clientSocket: Socket? = null
+
+    fun setLatencyMode(mode: Int) {
+        latencyMode = mode.coerceIn(0, 2)
+        val bufBytes = receiveBufferForMode(latencyMode)
+        try { clientSocket?.receiveBufferSize = bufBytes } catch (_: Exception) {}
+        synchronized(decoderLock) {
+            videoDecoder?.latencyMode = latencyMode
+        }
+    }
+
+    fun attachSurface(surface: Surface) {
+        synchronized(decoderLock) {
+            activeSurface = surface
+            rebuildDecoderLocked(replayCache = true)
+        }
+    }
+
+    fun detachSurface() {
+        synchronized(decoderLock) {
+            activeSurface = null
+            videoDecoder?.release()
+            videoDecoder = null
+        }
+    }
+
+    suspend fun start() = withContext(Dispatchers.IO) {
+        if (running) return@withContext
+        running = true
+
+        try {
+            val server = ServerSocket().apply {
+                reuseAddress = true
+                receiveBufferSize = receiveBufferForMode(latencyMode)
+                bind(InetSocketAddress(port))
+            }
+            serverSocket = server
+            Log.i(TAG, "LumaStreamServer ouvindo em TCP :$port")
+
+            while (running) {
+                val sock = server.accept()
+                sock.tcpNoDelay = true
+                sock.soTimeout = SO_TIMEOUT_MS
+                sock.receiveBufferSize = receiveBufferForMode(latencyMode)
+                clientSocket = sock
+
+                val host = sock.inetAddress?.hostAddress ?: "windows"
+                val transport = NetworkAddresses.classifyPeerHost(host)
+                metrics.onTransportChanged(transport)
+                Log.i(TAG, "Cliente Windows conectado: $host ($transport)")
+                onClientConnected(host, transport)
+
+                readClientLoop(sock)
+
+                try { sock.close() } catch (_: Exception) {}
+                clientSocket = null
+                synchronized(decoderLock) {
+                    cachedVideoConfig = null
+                    cachedKeyframe = null
+                    videoDecoder?.release()
+                    videoDecoder = null
+                }
+                if (running) {
+                    onClientDisconnected("Aguardando reconexão...")
+                }
+            }
+        } catch (e: Exception) {
+            if (running) {
+                Log.e(TAG, "Erro no LumaStreamServer: ${e.message}", e)
+                onClientDisconnected("Erro de rede: ${e.message}")
+            }
+        } finally {
+            stop()
+        }
+    }
+
+    private fun readClientLoop(sock: Socket) {
+        val input = DataInputStream(BufferedInputStream(sock.getInputStream(), 64 * 1024))
+        val reusable = ByteArray(256 * 1024)
+
+        try {
+            while (running && !sock.isClosed) {
+                val pkt = LumaFrameProtocol.readFrame(input, reusable) ?: break
+                when (pkt.type) {
+                    LumaFrameProtocol.TYPE_STREAM_CONFIG -> {
+                        val raw = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                        val cfg = LumaFrameProtocol.StreamConfig.parse(raw)
+                        if (cfg != null) {
+                            Log.i(TAG, "Novo StreamConfig: ${cfg.format()}")
+                            metrics.onStreamInfo(cfg.width, cfg.height, cfg.codec)
+                            audioPlayer.configure(cfg.audioRate, cfg.audioChannels)
+                            synchronized(decoderLock) {
+                                currentConfig = cfg
+                                cachedVideoConfig = null
+                                cachedKeyframe = null
+                                rebuildDecoderLocked(replayCache = false)
+                            }
+                        }
+                    }
+
+                    LumaFrameProtocol.TYPE_VIDEO_CONFIG -> {
+                        if (pkt.length > 0) {
+                            val copy = pkt.data.copyOf(pkt.length)
+                            metrics.onVideoBytesReceived(LumaFrameProtocol.HEADER_SIZE + pkt.length)
+                            synchronized(decoderLock) {
+                                cachedVideoConfig = copy
+                                videoDecoder?.submitCodecConfig(copy, copy.size, pkt.ptsUs)
+                            }
+                        }
+                    }
+
+                    LumaFrameProtocol.TYPE_VIDEO_FRAME -> {
+                        if (pkt.length > 0) {
+                            metrics.onVideoBytesReceived(LumaFrameProtocol.HEADER_SIZE + pkt.length)
+                            synchronized(decoderLock) {
+                                if (pkt.isKeyframe) {
+                                    cachedKeyframe = pkt.data.copyOf(pkt.length)
+                                    cachedKeyframePtsUs = pkt.ptsUs
+                                }
+                                videoDecoder?.submitFrame(pkt.data, pkt.length, pkt.ptsUs, pkt.isKeyframe)
+                            }
+                        }
+                    }
+
+                    LumaFrameProtocol.TYPE_AUDIO_PCM -> {
+                        audioPlayer.writePcm(pkt.data, 0, pkt.length)
+                    }
+
+                    LumaFrameProtocol.TYPE_HEARTBEAT -> {
+                        // Mantém socket vivo dentro do SO_TIMEOUT_MS
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Stream encerrado: ${e.message}")
+        }
+    }
+
+    private fun rebuildDecoderLocked(replayCache: Boolean) {
+        videoDecoder?.release()
+        videoDecoder = null
+
+        val surface = activeSurface ?: return
+        if (!surface.isValid) return
+
+        val mime = LowLatencyVideoDecoder.mimeForCodec(currentConfig.codec)
+        val decoder = LowLatencyVideoDecoder(
+            surface = surface,
+            metrics = metrics,
+            codecMime = mime,
+            width = currentConfig.width,
+            height = currentConfig.height,
+            onKeyframeNeeded = onKeyframeNeeded
+        ).also {
+            it.latencyMode = latencyMode
+        }
+
+        if (decoder.start()) {
+            videoDecoder = decoder
+            if (replayCache) {
+                val cfg = cachedVideoConfig
+                val key = cachedKeyframe
+                if (cfg != null) {
+                    decoder.submitCodecConfig(cfg, cfg.size, 0L)
+                }
+                if (key != null) {
+                    decoder.submitFrame(key, key.size, cachedKeyframePtsUs, isKeyframe = true)
+                } else {
+                    onKeyframeNeeded()
+                }
+            }
+        }
+    }
+
+    private fun receiveBufferForMode(mode: Int): Int = when (mode) {
+        0 -> 48 * 1024
+        1 -> 96 * 1024
+        else -> 256 * 1024
+    }
+
+    fun stop() {
+        running = false
+        try { clientSocket?.close() } catch (_: Exception) {}
+        try { serverSocket?.close() } catch (_: Exception) {}
+        clientSocket = null
+        serverSocket = null
+        synchronized(decoderLock) {
+            videoDecoder?.release()
+            videoDecoder = null
+            cachedVideoConfig = null
+            cachedKeyframe = null
+        }
+    }
+}

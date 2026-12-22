@@ -1,0 +1,455 @@
+using System.Globalization;
+using System.Net.Sockets;
+using System.Text;
+using LumaDesk.Audio;
+using LumaDesk.Config;
+using LumaDesk.Display;
+using LumaDesk.Input;
+using LumaDesk.Protocol;
+
+namespace LumaDesk.Streaming;
+
+public sealed record SessionSnapshot(
+    bool IsActive,
+    bool IsConnected,
+    string StatusText,
+    string TelemetryText,
+    bool AudioEnabled
+);
+
+/// <summary>
+/// Coordena a sessão completa com reconexão automática contínua (backoff 500ms→1s→2s),
+/// LumaFrameWriter thread-safe (:9000), canal de controle bidirecional (:9001),
+/// heartbeat (1s), áudio WASAPI opcional e injeção de entrada Zero-ADM.
+/// </summary>
+public sealed class StreamingCoordinator : IDisposable
+{
+    private readonly AppSettings _settings;
+    private readonly Win32Input _input = new();
+    private readonly FfmpegRunner _ffmpeg = new();
+    private readonly WasapiAudioStreamer _audio = new();
+
+    private CancellationTokenSource? _sessionCts;
+    private volatile bool _restartRequested;
+    private MonitorTarget? _activeMonitor;
+    private LumaFrameWriter? _activeWriter;
+    private StreamWriter? _controlWriter;
+    private readonly object _ctrlWriteLock = new();
+    private string _activeHost = "";
+    private string _activeTransport = "";
+
+    public bool IsActive => _sessionCts != null;
+    public bool IsConnected { get; private set; }
+
+    public event Action<SessionSnapshot>? StateChanged;
+    public event Action<string>? LogLine;
+    public event Action? RemoteSettingsChanged;
+
+    public StreamingCoordinator(AppSettings settings)
+    {
+        _settings = settings;
+    }
+
+    public void StartSession(MonitorTarget monitor, string host, int mediaPort, string transportLabel)
+    {
+        StopSession();
+        _activeMonitor = monitor;
+        _activeHost = host;
+        _activeTransport = transportLabel;
+        _sessionCts = new CancellationTokenSource();
+        var token = _sessionCts.Token;
+
+        EmitState(true, false, $"Conectando em {host} ({transportLabel})...", "");
+        _ = Task.Run(() => RunWithReconnectAsync(host, mediaPort, mediaPort + 1, token), token);
+    }
+
+    public void UpdateMonitor(MonitorTarget monitor)
+    {
+        _activeMonitor = monitor;
+        RequestEncoderRestart();
+    }
+
+    public void ApplyLiveSettings()
+    {
+        SendSyncToAndroid();
+        UpdateAudioState();
+        RequestEncoderRestart();
+    }
+
+    public void ToggleAudio()
+    {
+        _settings.AudioEnabled = !_settings.AudioEnabled;
+        _settings.Save();
+        UpdateAudioState();
+        SendSyncToAndroid();
+        EmitCurrentConnectedState();
+    }
+
+    public void RequestEncoderRestart()
+    {
+        if (!IsConnected) return;
+        _restartRequested = true;
+        _ffmpeg.KillActive();
+    }
+
+    public void StopSession()
+    {
+        var cts = _sessionCts;
+        _sessionCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+        _restartRequested = false;
+        _ffmpeg.KillActive();
+        _audio.Stop();
+        _input.ReleaseAll();
+        IsConnected = false;
+        _activeWriter = null;
+        lock (_ctrlWriteLock) _controlWriter = null;
+        EmitState(false, false, "Desconectado", "");
+    }
+
+    private async Task RunWithReconnectAsync(string host, int mediaPort, int controlPort, CancellationToken token)
+    {
+        var ffmpegPath = FfmpegRunner.FindFfmpeg();
+        if (ffmpegPath == null)
+        {
+            Log("ERRO: ffmpeg.exe não encontrado na pasta do LumaDesk.exe.");
+            EmitState(false, false, "ffmpeg.exe ausente", "");
+            _sessionCts = null;
+            return;
+        }
+
+        int attempt = 0;
+        while (!token.IsCancellationRequested)
+        {
+            attempt++;
+            try
+            {
+                await RunSingleConnectionAsync(ffmpegPath, host, mediaPort, controlPort, token);
+                attempt = 0;
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                Log($"Conexão perdida: {ex.Message}");
+            }
+            finally
+            {
+                _audio.Stop();
+                _input.ReleaseAll();
+                IsConnected = false;
+                _activeWriter = null;
+                lock (_ctrlWriteLock) _controlWriter = null;
+            }
+
+            if (token.IsCancellationRequested) break;
+
+            int backoffMs = attempt switch { 1 => 500, 2 => 1000, _ => 2000 };
+            EmitState(true, false, $"Reconectando em {host}...", "");
+            try { await Task.Delay(backoffMs, token); } catch { break; }
+        }
+    }
+
+    private async Task RunSingleConnectionAsync(string ffmpegPath, string host, int mediaPort, int controlPort, CancellationToken token)
+    {
+        using var connCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var connToken = connCts.Token;
+
+        using var mediaTcp = new TcpClient { NoDelay = true };
+        using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(connToken))
+        {
+            connectCts.CancelAfter(2500);
+            await mediaTcp.ConnectAsync(host, mediaPort, connectCts.Token);
+        }
+
+        mediaTcp.SendBufferSize = SendBufferForMode(_settings.LatencyMode);
+        var mediaStream = mediaTcp.GetStream();
+        var writer = new LumaFrameWriter(mediaStream);
+        _activeWriter = writer;
+        IsConnected = true;
+
+        Log($"Conectado a {host}:{mediaPort} ({_activeTransport})");
+        EmitCurrentConnectedState();
+
+        // Tarefa paralela do canal de controle (:9001)
+        var ctrlTask = Task.Run(() => RunControlLoopAsync(host, controlPort, connCts), connToken);
+
+        // Heartbeat contínuo (evita timeout de 6s em telas totalmente estáticas)
+        var hbTask = Task.Run(async () =>
+        {
+            var startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            try
+            {
+                while (!connToken.IsCancellationRequested)
+                {
+                    await Task.Delay(1000, connToken);
+                    var ptsUs = (System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1_000_000L / System.Diagnostics.Stopwatch.Frequency;
+                    writer.WriteHeartbeat(ptsUs);
+                }
+            }
+            catch
+            {
+                try { connCts.Cancel(); } catch { }
+            }
+        }, connToken);
+
+        // Áudio WASAPI opcional
+        UpdateAudioState();
+
+        // Loop do FFmpeg (suporta reinício limpo em trocas ao vivo sem derrubar o socket!)
+        try
+        {
+            do
+            {
+                _restartRequested = false;
+                var mon = _activeMonitor ?? MonitorEnumerator.GetMonitors().FirstOrDefault();
+                if (mon == null) throw new InvalidOperationException("Nenhum monitor disponível.");
+
+                mediaTcp.SendBufferSize = SendBufferForMode(_settings.LatencyMode);
+                var preset = _settings.CurrentPreset;
+                var spec = new FfmpegStreamSpec(
+                    Monitor: mon,
+                    Fps: _settings.Fps,
+                    Bitrate: preset.Bitrate,
+                    LatencyMode: _settings.LatencyMode,
+                    ScalePercent: preset.ScalePercent,
+                    Codec: _settings.Codec,
+                    CaptureMode: _settings.CaptureMode,
+                    EncoderChoice: _settings.EncoderChoice);
+
+                EmitCurrentConnectedState();
+                var outcome = await _ffmpeg.RunOnceAsync(
+                    ffmpegPath,
+                    spec,
+                    writer,
+                    () => _restartRequested,
+                    Log,
+                    connToken);
+
+                if (outcome == FfmpegRunOutcome.Stopped || outcome == FfmpegRunOutcome.Failed)
+                    break;
+
+            } while (!connToken.IsCancellationRequested);
+        }
+        finally
+        {
+            try { connCts.Cancel(); } catch { }
+            try { await Task.WhenAny(ctrlTask, Task.Delay(300)); } catch { }
+            try { await Task.WhenAny(hbTask, Task.Delay(200)); } catch { }
+        }
+    }
+
+    private async Task RunControlLoopAsync(string host, int controlPort, CancellationTokenSource connCts)
+    {
+        var token = connCts.Token;
+        try
+        {
+            using var tcp = new TcpClient { NoDelay = true };
+            using (var c = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                c.CancelAfter(2500);
+                await tcp.ConnectAsync(host, controlPort, c.Token);
+            }
+
+            using var reader = new StreamReader(tcp.GetStream(), Encoding.UTF8);
+            var writer = new StreamWriter(tcp.GetStream(), Encoding.UTF8) { AutoFlush = true };
+            lock (_ctrlWriteLock) _controlWriter = writer;
+
+            SendSyncToAndroid();
+            Log($"Controle e entrada ativos (:{controlPort})");
+
+            while (!token.IsCancellationRequested)
+            {
+                var line = await reader.ReadLineAsync(token);
+                if (line == null) break;
+                HandleControlLine(line);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            Log($"Canal de controle encerrado: {ex.Message}");
+        }
+        finally
+        {
+            lock (_ctrlWriteLock) _controlWriter = null;
+            _input.ReleaseAll();
+        }
+    }
+
+    private void HandleControlLine(string line)
+    {
+        var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return;
+        var mon = _activeMonitor;
+
+        switch (parts[0])
+        {
+            case "MM" when _settings.InputEnabled && mon != null && parts.Length >= 3:
+                if (TryFloat(parts[1], out var nx) && TryFloat(parts[2], out var ny))
+                    _input.MoveMouseAbsolute(mon.X, mon.Y, mon.Width, mon.Height, nx, ny);
+                break;
+
+            case "MR" when _settings.InputEnabled && parts.Length >= 3:
+                if (TryFloat(parts[1], out var dx) && TryFloat(parts[2], out var dy))
+                    _input.MoveMouseRelative(dx, dy);
+                break;
+
+            case "MD" when _settings.InputEnabled && parts.Length >= 2:
+                if (int.TryParse(parts[1], out var btnD)) _input.MouseButton(btnD, true);
+                break;
+
+            case "MU" when _settings.InputEnabled && parts.Length >= 2:
+                if (int.TryParse(parts[1], out var btnU)) _input.MouseButton(btnU, false);
+                break;
+
+            case "MW" when _settings.InputEnabled && parts.Length >= 2:
+                if (TryFloat(parts[1], out var vDelta))
+                {
+                    float hDelta = 0f;
+                    if (parts.Length >= 3) TryFloat(parts[2], out hDelta);
+                    _input.MouseWheel(vDelta, hDelta);
+                }
+                break;
+
+            case "TCH" when _settings.InputEnabled && mon != null && parts.Length >= 5:
+                if (parts[1].Length > 0 && int.TryParse(parts[2], out var slot) &&
+                    TryFloat(parts[3], out var tx) && TryFloat(parts[4], out var ty))
+                {
+                    _input.InjectTouch(parts[1][0], slot, mon.X, mon.Y, mon.Width, mon.Height, tx, ty);
+                }
+                break;
+
+            case "PEN" when _settings.InputEnabled && mon != null && parts.Length >= 8:
+                if (parts[1].Length > 0 &&
+                    TryFloat(parts[2], out var px) && TryFloat(parts[3], out var py) &&
+                    TryFloat(parts[4], out var pressure) &&
+                    int.TryParse(parts[5], out var tiltX) && int.TryParse(parts[6], out var tiltY) &&
+                    int.TryParse(parts[7], out var flags))
+                {
+                    _input.InjectPen(parts[1][0], mon.X, mon.Y, mon.Width, mon.Height, px, py, pressure, tiltX, tiltY, flags);
+                }
+                break;
+
+            case "KD" when _settings.InputEnabled && parts.Length >= 2:
+                if (int.TryParse(parts[1], out var vkD)) _input.KeyEvent(vkD, true);
+                break;
+
+            case "KU" when _settings.InputEnabled && parts.Length >= 2:
+                if (int.TryParse(parts[1], out var vkU)) _input.KeyEvent(vkU, false);
+                break;
+
+            case "TXT" when _settings.InputEnabled && parts.Length >= 2:
+                if (int.TryParse(parts[1], out var cp)) _input.UnicodeText(cp);
+                break;
+
+            case "REL":
+                _input.ReleaseAll();
+                break;
+
+            case "CFG" when parts.Length >= 5:
+                if (int.TryParse(parts[1], out var newFps) &&
+                    int.TryParse(parts[3], out var newLat) &&
+                    int.TryParse(parts[4], out var newScale))
+                {
+                    _settings.Fps = newFps;
+                    _settings.LatencyMode = Math.Clamp(newLat, 0, 2);
+                    var matchedIdx = Array.FindIndex(AppSettings.QualityPresets,
+                        p => string.Equals(p.Bitrate, parts[2], StringComparison.OrdinalIgnoreCase) && p.ScalePercent == newScale);
+                    if (matchedIdx >= 0) _settings.QualityIndex = matchedIdx;
+                    if (parts.Length >= 6)
+                        _settings.Codec = string.Equals(parts[5], "hevc", StringComparison.OrdinalIgnoreCase) ? "hevc" : "h264";
+                    _settings.Save();
+                    Log($"Ajuste ao vivo do tablet: {newFps} FPS • {parts[2]} • {_settings.Codec.ToUpperInvariant()}");
+                    RemoteSettingsChanged?.Invoke();
+                    RequestEncoderRestart();
+                }
+                break;
+
+            case "AUD" when parts.Length >= 2:
+                bool enableAudio = parts[1] == "1";
+                if (_settings.AudioEnabled != enableAudio)
+                {
+                    _settings.AudioEnabled = enableAudio;
+                    _settings.Save();
+                    UpdateAudioState();
+                    RemoteSettingsChanged?.Invoke();
+                    EmitCurrentConnectedState();
+                }
+                break;
+
+            case "IDR":
+                Log("Tablet solicitou resync de keyframe (IDR).");
+                RequestEncoderRestart();
+                break;
+
+            case "PING" when parts.Length >= 2:
+                SendControlLine($"PONG {parts[1]}");
+                break;
+        }
+    }
+
+    private void UpdateAudioState()
+    {
+        var writer = _activeWriter;
+        if (IsConnected && _settings.AudioEnabled && writer != null)
+        {
+            _audio.Start(writer, _settings.AudioDeviceId, Log);
+        }
+        else
+        {
+            _audio.Stop();
+        }
+    }
+
+    private void SendSyncToAndroid()
+    {
+        var p = _settings.CurrentPreset;
+        SendControlLine($"SYNC {_settings.Fps} {p.Bitrate} {_settings.LatencyMode} {p.ScalePercent} {_settings.Codec} {(_settings.AudioEnabled ? 1 : 0)}");
+    }
+
+    private void SendControlLine(string line)
+    {
+        lock (_ctrlWriteLock)
+        {
+            try { _controlWriter?.WriteLine(line); } catch { }
+        }
+    }
+
+    private void EmitCurrentConnectedState()
+    {
+        var codec = _settings.Codec.Equals("hevc", StringComparison.OrdinalIgnoreCase) ? "HEVC" : "H.264";
+        var enc = _ffmpeg.ActiveEncoderLabel;
+        var audio = _settings.AudioEnabled ? " • Áudio" : "";
+        var telemetry = $"{_settings.Fps} FPS • {codec} • {enc} • {_activeTransport}{audio}";
+        EmitState(true, true, $"Transmitindo para {_activeHost}", telemetry);
+    }
+
+    private void EmitState(bool active, bool connected, string status, string telemetry) =>
+        StateChanged?.Invoke(new SessionSnapshot(active, connected, status, telemetry, _settings.AudioEnabled));
+
+    private void Log(string msg) => LogLine?.Invoke($"[{DateTime.Now:HH:mm:ss}] {msg}");
+
+    private static bool TryFloat(string s, out float value) =>
+        float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
+    private static int SendBufferForMode(int mode) => mode switch
+    {
+        0 => 48 * 1024,
+        1 => 96 * 1024,
+        _ => 256 * 1024
+    };
+
+    public void Dispose()
+    {
+        StopSession();
+        _audio.Dispose();
+        _input.Dispose();
+    }
+}

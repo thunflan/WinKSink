@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist overlapping extended display glyph -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M24,36 L68,36 A5,5 0 0,1 73,41 L73,67 A5,5 0 0,1 68,72 L24,72 A5,5 0 0,1 19,67 L19,41 A5,5 0 0,1 24,36 Z" />
+    <path
+        android:fillColor="#131720"
+        android:strokeColor="#F3F6FA"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M48,47 L85,47 A4,4 0 0,1 89,51 L89,75 A4,4 0 0,1 85,79 L48,79 A4,4 0 0,1 44,75 L44,51 A4,4 0 0,1 48,47 Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M62,63 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+</vector>

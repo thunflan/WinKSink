@@ -12,3 +12,8 @@ captures/
 *.aab
 *.keystore
 *.jks
+bin/
+obj/
+dist/
+**/bin/
+**/obj/

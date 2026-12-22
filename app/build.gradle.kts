@@ -5,15 +5,15 @@ plugins {
 }
 
 android {
-    namespace = "com.wink.sink"
+    namespace = "com.lumadesk"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.wink.sink"
+        applicationId = "com.lumadesk"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-poc"
+        versionCode = 2
+        versionName = "1.0.0"
     }
 
     buildTypes {
@@ -37,7 +37,6 @@ android {
 
     buildFeatures {
         compose = true
-        aidl = true
     }
 }
 
@@ -50,9 +49,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Shizuku API (sem root, uid=2000)
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
+    testImplementation("junit:junit:4.13.2")
 }

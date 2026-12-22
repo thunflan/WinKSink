@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "WinKSink"
+rootProject.name = "LumaDesk"
 include(":app")
