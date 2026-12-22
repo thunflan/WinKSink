@@ -48,11 +48,22 @@ class DirectStreamServer(
     }
 
     @Volatile private var running = false
+    @Volatile private var latencyMode: Int = 0 // 0=Zero, 1=Equilibrado, 2=Estável
     @Volatile private var frameListener: ((data: ByteArray, length: Int, ptsUs: Long) -> Unit)? = null
     @Volatile private var bytesListener: ((bytes: Int) -> Unit)? = null
 
     private var serverSocket: ServerSocket? = null
     private var clientSocket: Socket? = null
+
+    fun setLatencyMode(mode: Int) {
+        latencyMode = mode.coerceIn(0, 2)
+        val bufBytes = when (latencyMode) {
+            0 -> 32 * 1024
+            1 -> 64 * 1024
+            else -> 192 * 1024
+        }
+        try { clientSocket?.receiveBufferSize = bufBytes } catch (_: Exception) {}
+    }
 
     fun setListeners(
         onFrame: ((data: ByteArray, length: Int, ptsUs: Long) -> Unit)?,
@@ -67,18 +78,27 @@ class DirectStreamServer(
         running = true
 
         try {
+            val initialBuf = when (latencyMode) {
+                0 -> 32 * 1024
+                1 -> 64 * 1024
+                else -> 192 * 1024
+            }
             val server = ServerSocket().apply {
                 reuseAddress = true
-                receiveBufferSize = 64 * 1024
+                receiveBufferSize = initialBuf
                 bind(InetSocketAddress(port))
             }
             serverSocket = server
-            Log.i(TAG, "Aguardando WinKSinkSender em TCP :$port ...")
+            Log.i(TAG, "Aguardando WinKSinkSender em TCP :$port (buf=${initialBuf / 1024}KB)...")
 
             while (running) {
                 val sock = server.accept()
                 sock.tcpNoDelay = true
-                sock.receiveBufferSize = 64 * 1024
+                sock.receiveBufferSize = when (latencyMode) {
+                    0 -> 32 * 1024
+                    1 -> 64 * 1024
+                    else -> 192 * 1024
+                }
                 clientSocket = sock
                 val host = sock.inetAddress?.hostAddress ?: "windows"
                 Log.i(TAG, "Windows conectado: $host")

@@ -4,22 +4,27 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.wink.sink.input.AndroidKeyToVk
 import com.wink.sink.media.LowLatencyVideoDecoder
+import com.wink.sink.network.ControlChannelServer
 import com.wink.sink.network.DirectStreamServer
 import com.wink.sink.stats.StreamMetrics
 import com.wink.sink.ui.HomeScreen
 import com.wink.sink.ui.MirrorScreen
+import com.wink.sink.ui.QUALITY_PRESETS
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -27,7 +32,9 @@ class MainActivity : ComponentActivity() {
 
     private val metrics = StreamMetrics()
     private var streamServer: DirectStreamServer? = null
+    private var controlServer: ControlChannelServer? = null
     private var serverJob: Job? = null
+    private var controlJob: Job? = null
     private var videoDecoder: LowLatencyVideoDecoder? = null
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
 
@@ -36,12 +43,17 @@ class MainActivity : ComponentActivity() {
     private var isConnected by mutableStateOf(false)
     private var statusMessage by mutableStateOf("Pronto para ativar")
 
+    // Preferências ao vivo (estilo spacedesk)
+    private var controlEnabled by mutableStateOf(true)
+    private var qualityIndex by mutableIntStateOf(1) // Média (10M / 85%)
+    private var targetFps by mutableIntStateOf(60)
+    private var latencyMode by mutableIntStateOf(0) // 0 = Zero Latência (Direto)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableImmersiveMode()
         tabletIp = DirectStreamServer.getLocalIpv4()
 
-        // Inicia automaticamente ao abrir o app para experiência de 0 cliques
         startListening()
 
         setContent {
@@ -50,8 +62,29 @@ class MainActivity : ComponentActivity() {
             if (isConnected) {
                 MirrorScreen(
                     stats = stats,
-                    audioEnabled = false,
-                    onToggleAudio = { },
+                    controlEnabled = controlEnabled,
+                    qualityIndex = qualityIndex,
+                    fps = targetFps,
+                    latencyMode = latencyMode,
+                    onToggleControl = { controlEnabled = !controlEnabled },
+                    onQualityChange = { idx ->
+                        qualityIndex = idx
+                        pushConfigToWindows()
+                    },
+                    onFpsChange = { newFps ->
+                        targetFps = newFps
+                        pushConfigToWindows()
+                    },
+                    onLatencyChange = { mode ->
+                        latencyMode = mode
+                        streamServer?.setLatencyMode(mode)
+                        videoDecoder?.latencyMode = mode
+                        pushConfigToWindows()
+                    },
+                    onMouseMove = { nx, ny -> controlServer?.sendMouseMove(nx, ny) },
+                    onMouseDown = { btn -> controlServer?.sendMouseDown(btn) },
+                    onMouseUp = { btn -> controlServer?.sendMouseUp(btn) },
+                    onMouseWheel = { delta -> controlServer?.sendMouseWheel(delta) },
                     onSurfaceReady = { surface -> startDecoder(surface) },
                     onSurfaceDestroyed = { stopDecoder() },
                     onDisconnect = { stopListening() }
@@ -69,10 +102,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (isConnected && controlEnabled) {
+            val vk = AndroidKeyToVk.toVkCode(event.keyCode)
+            if (vk > 0) {
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        controlServer?.sendKeyDown(vk)
+                        return true
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        controlServer?.sendKeyUp(vk)
+                        return true
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun pushConfigToWindows() {
+        val preset = QUALITY_PRESETS.getOrElse(qualityIndex) { QUALITY_PRESETS[1] }
+        controlServer?.sendConfig(targetFps, preset.bitrate, latencyMode, preset.scalePercent)
+    }
+
     private fun startListening() {
         if (isListening) return
         tabletIp = DirectStreamServer.getLocalIpv4()
         acquireLowLatencyWifiLock()
+
+        val ctrl = ControlChannelServer()
+        controlServer = ctrl
+        controlJob = lifecycleScope.launch { ctrl.start() }
 
         val server = DirectStreamServer(
             port = DirectStreamServer.DEFAULT_PORT,
@@ -89,7 +150,7 @@ class MainActivity : ComponentActivity() {
                     statusMessage = if (isListening) "Aguardando Windows..." else reason
                 }
             }
-        )
+        ).also { it.setLatencyMode(latencyMode) }
         streamServer = server
         isListening = true
         statusMessage = "Aguardando Windows em $tabletIp:${DirectStreamServer.DEFAULT_PORT}"
@@ -98,7 +159,9 @@ class MainActivity : ComponentActivity() {
 
     private fun startDecoder(surface: Surface) {
         stopDecoder()
-        val decoder = LowLatencyVideoDecoder(surface = surface, metrics = metrics)
+        val decoder = LowLatencyVideoDecoder(surface = surface, metrics = metrics).also {
+            it.latencyMode = latencyMode
+        }
         decoder.start()
         videoDecoder = decoder
 
@@ -127,6 +190,10 @@ class MainActivity : ComponentActivity() {
         streamServer = null
         serverJob?.cancel()
         serverJob = null
+        controlServer?.stop()
+        controlServer = null
+        controlJob?.cancel()
+        controlJob = null
         releaseLowLatencyWifiLock()
         statusMessage = "Parado"
     }

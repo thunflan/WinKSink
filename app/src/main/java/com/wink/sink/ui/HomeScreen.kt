@@ -125,7 +125,7 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(18.dp))
         Text(
-            text = "Dica USB-C (latência ainda menor): rode  adb reverse tcp:9000 tcp:9000  e conecte em 127.0.0.1",
+            text = "Dica USB-C sem adb: ative \"Ancoragem USB\" nas configurações do tablet e use o novo IP mostrado aqui!",
             color = Color(0xFF6E7681),
             fontSize = 12.sp
         )

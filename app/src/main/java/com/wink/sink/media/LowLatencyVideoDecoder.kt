@@ -26,6 +26,7 @@ class LowLatencyVideoDecoder(
     private var codec: MediaCodec? = null
     private val bufferInfo = MediaCodec.BufferInfo()
     @Volatile private var started = false
+    @Volatile var latencyMode: Int = 0 // 0=Zero, 1=Equilibrado, 2=Estável
 
     fun start() {
         if (started) return
@@ -58,8 +59,9 @@ class LowLatencyVideoDecoder(
         if (!started || length <= 0) return
 
         val submitNs = System.nanoTime()
+        val inputTimeoutUs = if (latencyMode == 0) 0L else 2_000L
         try {
-            val inIndex = decoder.dequeueInputBuffer(2_000L)
+            val inIndex = decoder.dequeueInputBuffer(inputTimeoutUs)
             if (inIndex >= 0) {
                 val inputBuffer = decoder.getInputBuffer(inIndex)
                 if (inputBuffer != null) {
