@@ -1,0 +1,40 @@
+name: Build Win+K Sink Windows Sender
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - "windows-sender/**"
+      - ".github/workflows/windows-sender-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Publish portable WinKSinkSender.exe
+        run: dotnet publish windows-sender/WinKSinkSender.csproj -c Release -r win-x64 --self-contained true -o dist/WinKSinkSender
+
+      - name: Download and bundle portable ffmpeg.exe
+        shell: pwsh
+        run: |
+          $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg_tmp -Force
+          $ff = Get-ChildItem -Path ffmpeg_tmp -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          Copy-Item -Path $ff.FullName -Destination "dist/WinKSinkSender/ffmpeg.exe" -Force
+
+      - name: Upload portable Windows Sender artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinKSinkSender-portable-win64
+          path: dist/WinKSinkSender/*

@@ -1,6 +1,8 @@
 package com.wink.sink
 
-import android.content.pm.PackageManager
+import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.view.Surface
 import androidx.activity.ComponentActivity
@@ -14,161 +16,143 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.wink.sink.media.LowLatencyVideoDecoder
-import com.wink.sink.media.MpegTsDemuxer
-import com.wink.sink.media.OptionalAudioPlayer
-import com.wink.sink.media.UdpTsReceiver
-import com.wink.sink.rtsp.RtspWfdServer
-import com.wink.sink.shizuku.P2pSessionManager
-import com.wink.sink.shizuku.ReceiverState
-import com.wink.sink.shizuku.WfdShizukuService
+import com.wink.sink.network.DirectStreamServer
 import com.wink.sink.stats.StreamMetrics
 import com.wink.sink.ui.HomeScreen
 import com.wink.sink.ui.MirrorScreen
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import rikka.shizuku.Shizuku
 
 class MainActivity : ComponentActivity() {
 
-    private val shizukuService = WfdShizukuService()
     private val metrics = StreamMetrics()
-    private val audioPlayer = OptionalAudioPlayer()
-    private lateinit var sessionManager: P2pSessionManager
-
-    private var rtspServer: RtspWfdServer? = null
-    private var rtspJob: Job? = null
+    private var streamServer: DirectStreamServer? = null
+    private var serverJob: Job? = null
     private var videoDecoder: LowLatencyVideoDecoder? = null
-    private var udpReceiver: UdpTsReceiver? = null
+    private var lowLatencyWifiLock: WifiManager.WifiLock? = null
 
-    private var shizukuReady by mutableStateOf(false)
-    private var shizukuGranted by mutableStateOf(false)
-    private var audioEnabled by mutableStateOf(false)
-
-    private val permissionListener =
-        Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-            if (requestCode == WfdShizukuService.REQUEST_CODE_SHIZUKU) {
-                shizukuGranted = grantResult == PackageManager.PERMISSION_GRANTED
-            }
-        }
+    private var tabletIp by mutableStateOf("...")
+    private var isListening by mutableStateOf(false)
+    private var isConnected by mutableStateOf(false)
+    private var statusMessage by mutableStateOf("Pronto para ativar")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableImmersiveMode()
+        tabletIp = DirectStreamServer.getLocalIpv4()
 
-        sessionManager = P2pSessionManager(this, shizukuService)
-        Shizuku.addRequestPermissionResultListener(permissionListener)
-        refreshShizukuStatus()
+        // Inicia automaticamente ao abrir o app para experiência de 0 cliques
+        startListening()
 
         setContent {
-            val receiverState by sessionManager.state.collectAsState()
             val stats by metrics.stats.collectAsState()
 
-            if (receiverState is ReceiverState.Connected) {
+            if (isConnected) {
                 MirrorScreen(
                     stats = stats,
-                    audioEnabled = audioEnabled,
-                    onToggleAudio = { toggleAudio(!audioEnabled) },
-                    onSurfaceReady = { surface -> startMediaPipeline(surface) },
-                    onSurfaceDestroyed = { stopMediaPipeline() },
-                    onDisconnect = { stopReceiver() }
+                    audioEnabled = false,
+                    onToggleAudio = { },
+                    onSurfaceReady = { surface -> startDecoder(surface) },
+                    onSurfaceDestroyed = { stopDecoder() },
+                    onDisconnect = { stopListening() }
                 )
             } else {
                 HomeScreen(
-                    receiverState = receiverState,
-                    shizukuReady = shizukuReady,
-                    shizukuPermissionGranted = shizukuGranted,
-                    audioEnabled = audioEnabled,
-                    onToggleAudio = { toggleAudio(it) },
-                    onRequestShizuku = {
-                        shizukuService.requestPermission()
-                        refreshShizukuStatus()
-                    },
-                    onActivateReceiver = { startReceiver() },
-                    onStopReceiver = { stopReceiver() }
+                    tabletIp = tabletIp,
+                    port = DirectStreamServer.DEFAULT_PORT,
+                    isListening = isListening,
+                    statusMessage = statusMessage,
+                    onStartListening = { startListening() },
+                    onStopListening = { stopListening() }
                 )
             }
         }
     }
 
-    private fun refreshShizukuStatus() {
-        shizukuReady = shizukuService.isShizukuAvailable()
-        shizukuGranted = shizukuService.hasPermission()
-    }
+    private fun startListening() {
+        if (isListening) return
+        tabletIp = DirectStreamServer.getLocalIpv4()
+        acquireLowLatencyWifiLock()
 
-    private fun toggleAudio(enable: Boolean) {
-        audioEnabled = enable
-        audioPlayer.setEnabled(enable)
-    }
-
-    private fun startReceiver() {
-        ensureWifiDirectPermissions()
-        sessionManager.startAdvertising()
-        val server = RtspWfdServer(
-            audioEnabledProvider = { audioEnabled },
-            onSourceConnected = { host ->
-                runOnUiThread { sessionManager.markConnected(host) }
+        val server = DirectStreamServer(
+            port = DirectStreamServer.DEFAULT_PORT,
+            onClientConnected = { host ->
+                runOnUiThread {
+                    isConnected = true
+                    statusMessage = "Conectado a $host"
+                }
             },
-            onPlayStarted = {
-                // MediaPipeline inicia assim que o SurfaceView estiver pronto
-            },
-            onSessionClosed = {
-                runOnUiThread { stopReceiver() }
+            onClientDisconnected = { reason ->
+                runOnUiThread {
+                    stopDecoder()
+                    isConnected = false
+                    statusMessage = if (isListening) "Aguardando Windows..." else reason
+                }
             }
         )
-        rtspServer = server
-        rtspJob = lifecycleScope.launch { server.start() }
+        streamServer = server
+        isListening = true
+        statusMessage = "Aguardando Windows em $tabletIp:${DirectStreamServer.DEFAULT_PORT}"
+        serverJob = lifecycleScope.launch { server.start() }
     }
 
-    private fun ensureWifiDirectPermissions() {
-        val perms = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(android.Manifest.permission.NEARBY_WIFI_DEVICES)
-        } else {
-            arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
-        }
-        val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) {
-            requestPermissions(missing.toTypedArray(), 2001)
-        }
-    }
-
-    private fun startMediaPipeline(surface: Surface) {
-        stopMediaPipeline()
+    private fun startDecoder(surface: Surface) {
+        stopDecoder()
         val decoder = LowLatencyVideoDecoder(surface = surface, metrics = metrics)
         decoder.start()
         videoDecoder = decoder
 
-        val demuxer = MpegTsDemuxer(
-            onVideoAccessUnit = { data, length, ptsUs ->
+        streamServer?.setListeners(
+            onFrame = { data, length, ptsUs ->
                 decoder.decodeFrame(data, 0, length, ptsUs)
             },
-            onAudioPayload = { data, offset, length ->
-                audioPlayer.writePcm(data, offset, length)
+            onBytes = { bytes ->
+                metrics.onVideoBytesReceived(bytes)
             }
         )
-
-        udpReceiver = UdpTsReceiver(
-            port = RtspWfdServer.DEFAULT_RTP_PORT,
-            demuxer = demuxer,
-            metrics = metrics,
-            onSeverePacketLoss = { rtspServer?.requestIdrFrame() }
-        ).also { it.start() }
     }
 
-    private fun stopMediaPipeline() {
-        udpReceiver?.stop()
-        udpReceiver = null
+    private fun stopDecoder() {
+        streamServer?.setListeners(onFrame = null, onBytes = null)
         videoDecoder?.release()
         videoDecoder = null
         metrics.reset()
     }
 
-    private fun stopReceiver() {
-        stopMediaPipeline()
-        rtspServer?.stop()
-        rtspServer = null
-        rtspJob?.cancel()
-        rtspJob = null
-        sessionManager.stopAdvertising()
+    private fun stopListening() {
+        isListening = false
+        isConnected = false
+        stopDecoder()
+        streamServer?.stop()
+        streamServer = null
+        serverJob?.cancel()
+        serverJob = null
+        releaseLowLatencyWifiLock()
+        statusMessage = "Parado"
+    }
+
+    private fun acquireLowLatencyWifiLock() {
+        val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        if (lowLatencyWifiLock?.isHeld == true) return
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        lowLatencyWifiLock = wifiManager.createWifiLock(mode, "WinKSink:LowLatency").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseLowLatencyWifiLock() {
+        try {
+            if (lowLatencyWifiLock?.isHeld == true) {
+                lowLatencyWifiLock?.release()
+            }
+        } catch (_: Exception) {}
+        lowLatencyWifiLock = null
     }
 
     private fun enableImmersiveMode() {
@@ -181,9 +165,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        stopReceiver()
-        audioPlayer.release()
-        Shizuku.removeRequestPermissionResultListener(permissionListener)
+        stopListening()
         super.onDestroy()
     }
 }

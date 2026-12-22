@@ -1,41 +1,25 @@
-# Win+K Sink — Lenovo Idea Tab Pro Gen 2
+# Win+K Sink — Monitor Estendido Colorido (Zero ADM no Windows)
 
-Receptor nativo **Miracast / Wi-Fi Display (Win+K)** para Android, focado em **ultra-baixa latência**, **Shizuku/ADB (sem root)** e interface simples de 1 toque.
+Solução de **ultra-baixa latência** para usar o **Lenovo Idea Tab Pro Gen 2 (`TB390FU`)** como **2º monitor estendido em cores reais**, **sem privilégios de Administrador no Windows** e **sem alterar o driver do spacedesk**.
 
-## Diagnóstico Inicial (Fase 0 — Coletado no Tablet)
+## Como Funciona
 
-| Propriedade | Valor |
-| :--- | :--- |
-| Fabricante / Modelo | `LENOVO` / `TB390FU` |
-| Android / SDK | `17` (API `37`) |
-| SoC / Plataforma | `SM8735P` (`sun`) |
-| `init.svc.wfdhdcphalservice` | `running` |
-| `init.svc.wfdvndservice` | `running` |
-| `persist.debug.wfd.enable` | `1` |
-| `persist.sys.wfd.virtual` | `0` |
+1. O driver já instalado do **spacedesk** mantém o **2º monitor virtual** ativo no Windows (em cores reais na GPU).
+2. O **`WinKSinkSender.exe`** (portátil, **zero ADM**, sem instalação) captura esse 2º monitor em cores reais (`gdigrab` + coordenadas exatas do display virtual), codifica em **H.264 ultra-baixa latência** (auto-detecta `NVENC` → `QSV` → `AMF` → `libx264 ultrafast zerolatency`) e envia por **TCP `:9000` (`TCP_NODELAY`)**.
+3. O **app Android (`WinKSink`)** recebe o stream H.264 Annex-B e entrega direto ao **`MediaCodec` (`SurfaceView` zero-copy, `KEY_LOW_LATENCY = 1`)**.
 
-> **Observação:** Os serviços nativos de WFD da Qualcomm já estão em execução no sistema. O próximo passo da **Fase 0** é validar via **Shizuku / ADB** se `WifiP2pManager.setWfdInfo()` permite anunciar o tablet como `PRIMARY_SINK` na lista do `Win+K`. Veja [`docs/poc-checklist.md`](docs/poc-checklist.md).
+## Uso Diário (3 passos)
 
-## Estrutura do Projeto
+1. Abra o app **Win+K Sink** no tablet — ele já inicia ouvindo e exibe seu **`IP:9000`** na tela.
+2. Conecte o **spacedesk** (pode minimizar/esconder a janela preto e branco) só para manter o 2º monitor virtual ativo no Windows.
+3. Abra **`WinKSinkSender.exe`** no Windows:
+   - Ele **já seleciona automaticamente o Monitor secundário (spacedesk)**.
+   - Digite o **IP do tablet** e clique em **Iniciar transmissão**.
 
-- `app/src/main/java/com/wink/sink/ui/` — Interface Jetpack Compose (`HomeScreen`, `MirrorScreen` em paisagem imersiva com HUD flutuante discreto).
-- `app/src/main/java/com/wink/sink/shizuku/` — Integração Shizuku (`WfdShizukuService`, `P2pSessionManager`) para configurar `WifiP2pWfdInfo` como `PRIMARY_SINK`.
-- `app/src/main/java/com/wink/sink/rtsp/` — Servidor RTSP/WFD na porta `:7236` (`M1`–`M7`, keepalive `M16`, `wfd_idr_request`).
-- `app/src/main/java/com/wink/sink/media/` — Pipeline de baixa latência sem ExoPlayer (`UdpTsReceiver` → `MpegTsDemuxer` → `LowLatencyVideoDecoder` em `SurfaceView` + `OptionalAudioPlayer` desligado por padrão).
-- `app/src/main/java/com/wink/sink/stats/` — Métricas em tempo real (FPS, bitrate, perdas RTP, latência de decode).
-- `docs/poc-checklist.md` — Checklist de validação da Fase 0 no `TB390FU`.
+> **Dica de latência mínima via cabo USB-C:**
+> No terminal do Windows, rode `adb reverse tcp:9000 tcp:9000` e coloque o IP **`127.0.0.1`** no `WinKSinkSender.exe`.
 
-## Como Compilar
+## Builds Automáticos (GitHub Actions)
 
-### Opção 1 — GitHub Actions (Recomendado, sem precisar de Android Studio)
-O projeto já inclui [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml) (mesma configuração do projeto `teste`: JDK 17 + Gradle `8.10.2`).
-1. Crie um repositório no GitHub (ex.: `WinKSink`) e faça `git push` para `main`.
-2. Na aba **Actions** do GitHub, o workflow **Build Win+K Sink Android APK** compila automaticamente e disponibiliza o artefato **`WinKSink-debug-apk`**.
-
-### Opção 2 — Android Studio (Local)
-1. Abra esta pasta no **Android Studio** (JDK 17+).
-2. Sincronize o Gradle e compile para o tablet `TB390FU`.
-
-### Execução no Tablet
-1. Instale e inicie o **Shizuku** no tablet antes de tocar em **"Ativar receptor Win+K"**.
-2. No Windows, pressione **`Win + K`** e selecione **`Lenovo Tab Pro Display`**.
+- **Android APK:** [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml) → artefato **`WinKSink-debug-apk`**
+- **Windows Portátil (`.exe` + `ffmpeg.exe`):** [`.github/workflows/windows-sender-build.yml`](.github/workflows/windows-sender-build.yml) → artefato **`WinKSinkSender-portable-win64`**
