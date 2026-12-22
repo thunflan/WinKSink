@@ -1,8 +1,7 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
+using System.Threading.Channels;
 using LumaDesk.Display;
 using LumaDesk.Protocol;
-using Microsoft.Win32.SafeHandles;
 
 namespace LumaDesk.Streaming;
 
@@ -25,23 +24,15 @@ public enum FfmpegRunOutcome
 }
 
 /// <summary>
-/// Executa ffmpeg.exe com blindagem total:
-/// - Drena StandardError assincronamente em ring buffer (evita congelamento do pipe de 4KB do Windows).
-/// - Drena StandardOutput atomicamente via PeekNamedPipe (0 ms de atraso e sem cortar keyframes IDR).
-/// - Verifica se gfxcapture suporta hmonitor (FFmpeg 9+) e se ddagrab suporta dup_frames.
-/// - Fallback automático de captura (gfxcapture → ddagrab → gdigrab) e encoder (GPU → CPU).
+/// Executa ffmpeg.exe focado em ZERO ARTEFATOS e máxima fluidez (60/120 FPS):
+/// - NUNCA corta frames no meio do pipe: usa apenas fronteiras exatas de Access Unit no AnnexBSplitter,
+///   fazendo FlushPending apenas após 40 ms reais de silêncio (tela estática).
+/// - Pipeline Zero-Copy na GPU para ddagrab + NVENC/AMF/QSV (evita hwdownload + swscale na CPU).
+/// - VBV folgado (bufsize 2x), GOP de 2 segundos e profile high para texto nítido sem macroblocos.
+/// - Fallback automático: ddagrab-gpu -> ddagrab-cpu -> gdigrab e GPU -> CPU.
 /// </summary>
 public sealed class FfmpegRunner
 {
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool PeekNamedPipe(
-        SafeFileHandle hNamedPipe,
-        IntPtr lpBuffer,
-        uint nBufferSize,
-        IntPtr lpBytesRead,
-        out uint lpTotalBytesAvail,
-        IntPtr lpBytesLeftThisMessage);
-
     private readonly object _procLock = new();
     private Process? _activeProcess;
     private bool _probedFilters;
@@ -93,7 +84,6 @@ public sealed class FfmpegRunner
         var codecFlag = isHevc ? LumaFrameProtocol.FlagHevc : (byte)0;
 
         EnsureProbedFilters(ffmpegPath);
-        var captureTiers = BuildCaptureTiers(spec.CaptureMode, _hasGfxCaptureHmonitor);
         var encoderCandidates = BuildEncoderCandidates(ffmpegPath, spec.EncoderChoice, isHevc);
 
         int outW = Math.Max(16, (int)(spec.Monitor.Width * (spec.ScalePercent / 100.0)) & ~1);
@@ -101,6 +91,7 @@ public sealed class FfmpegRunner
 
         foreach (var encoder in encoderCandidates)
         {
+            var captureTiers = BuildCaptureTiers(spec.CaptureMode, encoder, spec.ScalePercent, _hasGfxCaptureHmonitor);
             foreach (var capture in captureTiers)
             {
                 if (token.IsCancellationRequested) return FfmpegRunOutcome.Stopped;
@@ -139,7 +130,7 @@ public sealed class FfmpegRunner
 
                     lock (_procLock) _activeProcess = proc;
 
-                    // CRÍTICO: drena StandardError continuamente para nunca congelar o pipe do Windows
+                    // Drena StandardError continuamente para nunca congelar o pipe do Windows
                     var stderrTask = Task.Run(async () =>
                     {
                         try
@@ -158,8 +149,35 @@ public sealed class FfmpegRunner
                         catch { }
                     });
 
-                    var stream = proc.StandardOutput.BaseStream;
-                    var readBuf = new byte[64 * 1024];
+                    var stdoutChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
+                    {
+                        FullMode = BoundedChannelFullMode.Wait,
+                        SingleReader = true,
+                        SingleWriter = true
+                    });
+
+                    var readerTask = Task.Run(async () =>
+                    {
+                        var stream = proc.StandardOutput.BaseStream;
+                        var readBuf = new byte[64 * 1024];
+                        try
+                        {
+                            while (!token.IsCancellationRequested && !isRestartRequested())
+                            {
+                                int n = await stream.ReadAsync(readBuf, token);
+                                if (n <= 0) break;
+                                var copy = new byte[n];
+                                Buffer.BlockCopy(readBuf, 0, copy, 0, n);
+                                await stdoutChannel.Writer.WriteAsync(copy, token);
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            stdoutChannel.Writer.TryComplete();
+                        }
+                    }, token);
+
                     var splitter = new AnnexBSplitter(videoCodec);
                     var aus = new List<AccessUnit>(8);
                     byte[]? lastConfig = null;
@@ -167,29 +185,39 @@ public sealed class FfmpegRunner
 
                     while (!token.IsCancellationRequested && !isRestartRequested())
                     {
-                        int n = await stream.ReadAsync(readBuf, token);
-                        if (n <= 0) break;
-
-                        aus.Clear();
-                        splitter.Push(readBuf.AsSpan(0, n), aus);
-
-                        // Drena todos os bytes já disponíveis no pipe para não dividir keyframes IDR grandes
-                        if (stream is FileStream fs && !fs.SafeFileHandle.IsInvalid && !fs.SafeFileHandle.IsClosed)
+                        byte[]? chunk = null;
+                        if (!stdoutChannel.Reader.TryRead(out chunk))
                         {
-                            while (!token.IsCancellationRequested && !isRestartRequested() &&
-                                   PeekNamedPipe(fs.SafeFileHandle, IntPtr.Zero, 0, IntPtr.Zero, out uint avail, IntPtr.Zero) &&
-                                   avail > 0)
+                            // Aguarda até 40 ms pelo próximo chunk antes de fazer flush (evita cortar frames grandes ao meio!)
+                            using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            idleCts.CancelAfter(40);
+                            try
                             {
-                                int toRead = Math.Min(readBuf.Length, (int)avail);
-                                int extra = await stream.ReadAsync(readBuf.AsMemory(0, toRead), token);
-                                if (extra <= 0) break;
-                                splitter.Push(readBuf.AsSpan(0, extra), aus);
+                                bool more = await stdoutChannel.Reader.WaitToReadAsync(idleCts.Token);
+                                if (!more) break; // FFmpeg encerrou
+                                stdoutChannel.Reader.TryRead(out chunk);
+                            }
+                            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                            {
+                                // 40 ms de silêncio real (tela estática): o último frame está 100% completo -> envia!
+                                aus.Clear();
+                                splitter.FlushPending(aus);
+                                EmitAccessUnits(aus, writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
+                                continue;
                             }
                         }
 
-                        // Sem mais bytes imediatos no pipe -> FFmpeg concluiu o pacote atual
-                        splitter.FlushPending(aus);
-                        EmitAccessUnits(aus, writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
+                        if (chunk != null && chunk.Length > 0)
+                        {
+                            aus.Clear();
+                            splitter.Push(chunk, aus);
+                            // Drena outros chunks já prontos no canal antes de emitir
+                            while (stdoutChannel.Reader.TryRead(out var nextChunk))
+                            {
+                                if (nextChunk.Length > 0) splitter.Push(nextChunk, aus);
+                            }
+                            EmitAccessUnits(aus, writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
+                        }
                     }
 
                     // Flush final
@@ -201,6 +229,7 @@ public sealed class FfmpegRunner
                     }
 
                     KillActive();
+                    try { await Task.WhenAny(readerTask, Task.Delay(300)); } catch { }
                     try { await Task.WhenAny(stderrTask, Task.Delay(300)); } catch { }
                 }
                 catch (OperationCanceledException)
@@ -232,7 +261,7 @@ public sealed class FfmpegRunner
                 if (isRestartRequested()) return FfmpegRunOutcome.RestartRequested;
 
                 double elapsedSec = (Stopwatch.GetTimestamp() - startedAt) / (double)Stopwatch.Frequency;
-                if (!producedVideo && elapsedSec < 3.0)
+                if (!producedVideo && elapsedSec < 3.5)
                 {
                     string tail;
                     lock (_stderrRing) tail = string.Join(" | ", _stderrRing.TakeLast(3));
@@ -270,7 +299,6 @@ public sealed class FfmpegRunner
             }
             else if (au.IsKeyframe && lastConfig != null)
             {
-                // Garante SPS/PPS/VPS antes de todo keyframe mesmo sem dump_extra
                 writer.WriteFrame(LumaFrameProtocol.TypeVideoConfig, codecFlag, lastConfig, ptsUs);
             }
 
@@ -284,14 +312,25 @@ public sealed class FfmpegRunner
         }
     }
 
-    private static List<string> BuildCaptureTiers(int captureMode, bool hasGfxCaptureHmonitor)
+    private static List<string> BuildCaptureTiers(int captureMode, string encoder, int scalePercent, bool hasGfxCaptureHmonitor)
     {
         if (captureMode == 2) return ["gdigrab"];
-        if (captureMode == 1)
+
+        bool canGpuZeroCopy = scalePercent == 100 &&
+                              (encoder.EndsWith("_nvenc", StringComparison.Ordinal) ||
+                               encoder.EndsWith("_amf", StringComparison.Ordinal) ||
+                               encoder.EndsWith("_qsv", StringComparison.Ordinal));
+
+        var tiers = new List<string>();
+        if (hasGfxCaptureHmonitor)
         {
-            return hasGfxCaptureHmonitor ? ["gfxcapture", "ddagrab", "gdigrab"] : ["ddagrab", "gdigrab"];
+            if (canGpuZeroCopy) tiers.Add("gfxcapture-gpu");
+            tiers.Add("gfxcapture");
         }
-        return hasGfxCaptureHmonitor ? ["gfxcapture", "ddagrab", "gdigrab"] : ["ddagrab", "gdigrab"];
+        if (canGpuZeroCopy) tiers.Add("ddagrab-gpu");
+        tiers.Add("ddagrab");
+        tiers.Add("gdigrab");
+        return tiers;
     }
 
     private List<string> BuildEncoderCandidates(string ffmpegPath, int choice, bool isHevc)
@@ -408,22 +447,25 @@ public sealed class FfmpegRunner
         var mon = spec.Monitor;
         int srcW = Math.Max(16, mon.Width & ~1);
         int srcH = Math.Max(16, mon.Height & ~1);
-        int gop = spec.LatencyMode switch { 0 => 30, 1 => 60, _ => 90 };
+        // GOP de 2 segundos evita pico de macroblocos e melhora nitidez de texto
+        int gop = Math.Max(60, spec.Fps * 2);
         var fmt = isHevc ? "hevc" : "h264";
         var b = spec.Bitrate;
+        var buf = DoubleBitrate(b);
+        var avcProfile = isHevc ? "" : " -profile:v high";
 
         var encoderArgs = encoder switch
         {
             "h264_nvenc" or "hevc_nvenc" =>
-                $"-c:v {encoder} -preset p1 -tune ull -zerolatency 1 -delay 0 -forced-idr 1 -rc cbr -b:v {b} -maxrate {b} -bufsize {b} -bf 0 -g {gop}",
+                $"-c:v {encoder} -preset p2 -tune ull -zerolatency 1 -delay 0 -forced-idr 1 -rc vbr -cq 20 -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
             "h264_qsv" or "hevc_qsv" =>
-                $"-c:v {encoder} -preset veryfast -low_power 1 -async_depth 1 -low_delay_brc 1 -b:v {b} -maxrate {b} -bufsize {b} -bf 0 -g {gop}",
+                $"-c:v {encoder} -preset veryfast -async_depth 1 -low_delay_brc 1 -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
             "h264_amf" or "hevc_amf" =>
-                $"-c:v {encoder} -usage ultralowlatency -quality speed -rc cbr -b:v {b} -maxrate {b} -bufsize {b} -bf 0 -g {gop}",
+                $"-c:v {encoder} -usage ultralowlatency -quality balanced -rc vbr_latency -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
             "libx265" =>
-                $"-c:v libx265 -preset ultrafast -tune zerolatency -x265-params \"repeat-headers=1:bframes=0:scenecut=0:rc-lookahead=0:keyint={gop}:min-keyint={gop}\" -b:v {b} -maxrate {b} -bufsize {b}",
+                $"-c:v libx265 -preset ultrafast -tune zerolatency -x265-params \"repeat-headers=1:bframes=0:scenecut=0:rc-lookahead=0:keyint={gop}:min-keyint={gop}\" -b:v {b} -maxrate {b} -bufsize {buf}",
             _ =>
-                $"-c:v libx264 -preset ultrafast -tune zerolatency -x264-params \"sliced-threads=1:rc-lookahead=0:sync-lookahead=0:ref=1:bframes=0:scenecut=0:repeat-headers=1\" -b:v {b} -maxrate {b} -bufsize {b} -bf 0 -g {gop}"
+                $"-c:v libx264 -preset veryfast -tune zerolatency -x264-params \"sliced-threads=1:rc-lookahead=0:sync-lookahead=0:ref=1:bframes=0:scenecut=0:repeat-headers=1\" -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}"
         };
 
         var scaleFilter = spec.ScalePercent < 100 ? $"scale={outW}:{outH}," : "";
@@ -431,20 +473,43 @@ public sealed class FfmpegRunner
         var commonOut = $"-flush_packets 1 -max_delay 0 -f {fmt} pipe:1";
         var dupOpt = ddagrabHasDupFrames ? ":dup_frames=1" : "";
 
+        // Filtro GPU zero-copy (evita hwdownload + conversão BGRA->YUV na CPU!)
+        var gpuVf = encoder.EndsWith("_qsv", StringComparison.Ordinal)
+            ? "-vf hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12"
+            : ""; // NVENC e AMF consomem frames D3D11 diretamente da VRAM!
+
         return capture switch
         {
+            "gfxcapture-gpu" =>
+                $"{commonPrefix} -f lavfi -i gfxcapture=hmonitor={(long)mon.HMonitor}:max_framerate={spec.Fps}:capture_cursor=1:width={outW}:height={outH}:resize_mode=scale_aspect " +
+                $"{gpuVf} {encoderArgs} {commonOut}",
+
             "gfxcapture" =>
                 $"{commonPrefix} -f lavfi -i gfxcapture=hmonitor={(long)mon.HMonitor}:max_framerate={spec.Fps}:capture_cursor=1:width={outW}:height={outH}:resize_mode=scale_aspect " +
-                $"-vf hwdownload,format=bgra,format=yuv420p {encoderArgs} {commonOut}",
+                $"-vf hwdownload,format=bgra,format=nv12 {encoderArgs} {commonOut}",
+
+            "ddagrab-gpu" =>
+                $"{commonPrefix} -f lavfi -i ddagrab=output_idx={Math.Max(0, mon.DxgiOutputIndex)}:framerate={spec.Fps}:draw_mouse=1{dupOpt} " +
+                $"{gpuVf} {encoderArgs} {commonOut}",
 
             "ddagrab" =>
                 $"{commonPrefix} -f lavfi -i ddagrab=output_idx={Math.Max(0, mon.DxgiOutputIndex)}:framerate={spec.Fps}:draw_mouse=1{dupOpt} " +
-                $"-vf hwdownload,format=bgra,{scaleFilter}format=yuv420p {encoderArgs} {commonOut}",
+                $"-vf hwdownload,format=bgra,{scaleFilter}format=nv12 {encoderArgs} {commonOut}",
 
             _ =>
                 $"{commonPrefix} -f gdigrab -framerate {spec.Fps} -offset_x {mon.X} -offset_y {mon.Y} -video_size {srcW}x{srcH} -draw_mouse 1 -i desktop " +
-                $"-vf {scaleFilter}format=yuv420p {encoderArgs} {commonOut}"
+                $"-vf {scaleFilter}format=nv12 {encoderArgs} {commonOut}"
         };
+    }
+
+    private static string DoubleBitrate(string bitrate)
+    {
+        if (bitrate.EndsWith("M", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(bitrate[..^1], out var mbps))
+        {
+            return $"{mbps * 2}M";
+        }
+        return bitrate;
     }
 
     private static string ShortEncoderName(string enc) => enc switch

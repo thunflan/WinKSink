@@ -240,9 +240,9 @@ class LumaStreamServer(
     }
 
     private fun receiveBufferForMode(mode: Int): Int = when (mode) {
-        0 -> 48 * 1024
-        1 -> 96 * 1024
-        else -> 256 * 1024
+        0 -> 256 * 1024
+        1 -> 384 * 1024
+        else -> 512 * 1024
     }
 
     fun stop() {

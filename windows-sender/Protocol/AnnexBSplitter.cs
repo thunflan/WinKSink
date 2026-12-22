@@ -21,18 +21,20 @@ public sealed class AccessUnit
 /// <summary>
 /// Divide um stream contínuo H.264/HEVC Annex-B (saída do FFmpeg) em Access Units completas
 /// (um quadro inteiro por unidade), separando parameter sets para CODEC_CONFIG no Android.
+/// Otimizado com buffer linear + BlockCopy (zero loops byte-a-byte).
 /// </summary>
 public sealed class AnnexBSplitter
 {
     private static readonly byte[] StartCode = [0, 0, 0, 1];
 
     private readonly VideoCodec _codec;
-    private readonly List<byte> _buf = new(256 * 1024);
+    private byte[] _buf = new byte[512 * 1024];
+    private int _bufLen;
     private int _scLen;
     private bool _headerDone;
 
-    private readonly MemoryStream _curConfig = new(256);
-    private readonly MemoryStream _curData = new(128 * 1024);
+    private readonly MemoryStream _curConfig = new(512);
+    private readonly MemoryStream _curData = new(256 * 1024);
     private bool _curIsKeyframe;
     private bool _curHasVcl;
 
@@ -43,25 +45,26 @@ public sealed class AnnexBSplitter
 
     public void Push(ReadOnlySpan<byte> bytes, List<AccessUnit> output)
     {
-        for (int i = 0; i < bytes.Length; i++)
-        {
-            _buf.Add(bytes[i]);
-        }
+        if (bytes.IsEmpty) return;
+
+        EnsureCapacity(_bufLen + bytes.Length);
+        bytes.CopyTo(_buf.AsSpan(_bufLen));
+        _bufLen += bytes.Length;
 
         if (_scLen == 0)
         {
-            var found = FindStartCode(_buf, 0);
+            var found = FindStartCode(_buf, 0, _bufLen);
             if (found is { } s)
             {
-                if (s.Index > 0) _buf.RemoveRange(0, s.Index);
+                ConsumePrefix(s.Index);
                 _scLen = s.Length;
                 _headerDone = false;
             }
             else
             {
-                int keep = Math.Min(_buf.Count, 3);
-                int cut = _buf.Count - keep;
-                if (cut > 0) _buf.RemoveRange(0, cut);
+                int keep = Math.Min(_bufLen, 3);
+                int cut = _bufLen - keep;
+                if (cut > 0) ConsumePrefix(cut);
                 return;
             }
         }
@@ -70,7 +73,7 @@ public sealed class AnnexBSplitter
         {
             if (!_headerDone)
             {
-                if (_buf.Count < _scLen + 3) return;
+                if (_bufLen < _scLen + 3) return;
                 byte b0 = _buf[_scLen];
                 byte b1 = _buf[_scLen + 1];
                 byte b2 = _buf[_scLen + 2];
@@ -78,7 +81,7 @@ public sealed class AnnexBSplitter
                 _headerDone = true;
             }
 
-            var next = FindStartCode(_buf, _scLen);
+            var next = FindStartCode(_buf, _scLen, _bufLen);
             if (next is { } n)
             {
                 int nalLen = n.Index - _scLen;
@@ -86,7 +89,7 @@ public sealed class AnnexBSplitter
                 {
                     AddNal(_scLen, nalLen);
                 }
-                _buf.RemoveRange(0, n.Index);
+                ConsumePrefix(n.Index);
                 _scLen = n.Length;
                 _headerDone = false;
             }
@@ -98,22 +101,22 @@ public sealed class AnnexBSplitter
     }
 
     /// <summary>
-    /// Emite imediatamente o quadro pendente quando o pipe do FFmpeg fica ocioso por alguns ms
-    /// (elimina atraso de 1 quadro em telas estáticas).
+    /// Emite o quadro pendente apenas quando o stream fica realmente ocioso (ex.: tela estática por >= 40 ms)
+    /// ou ao encerrar o stream. Nunca deve ser chamado no meio da escrita de um frame.
     /// </summary>
     public void FlushPending(List<AccessUnit> output)
     {
-        if (_scLen > 0 && _buf.Count > _scLen)
+        if (_scLen > 0 && _bufLen > _scLen)
         {
             if (!_headerDone)
             {
                 byte b0 = _buf[_scLen];
-                byte b1 = _buf.Count > _scLen + 1 ? _buf[_scLen + 1] : (byte)0;
-                byte b2 = _buf.Count > _scLen + 2 ? _buf[_scLen + 2] : (byte)0;
+                byte b1 = _bufLen > _scLen + 1 ? _buf[_scLen + 1] : (byte)0;
+                byte b2 = _bufLen > _scLen + 2 ? _buf[_scLen + 2] : (byte)0;
                 CheckBoundary(b0, b1, b2, output);
             }
-            AddNal(_scLen, _buf.Count - _scLen);
-            _buf.Clear();
+            AddNal(_scLen, _bufLen - _scLen);
+            _bufLen = 0;
             _scLen = 0;
             _headerDone = false;
         }
@@ -122,6 +125,24 @@ public sealed class AnnexBSplitter
         {
             EmitCurrent(output);
         }
+    }
+
+    private void EnsureCapacity(int required)
+    {
+        if (required <= _buf.Length) return;
+        int newCap = Math.Max(required, _buf.Length * 2);
+        Array.Resize(ref _buf, newCap);
+    }
+
+    private void ConsumePrefix(int count)
+    {
+        if (count <= 0) return;
+        int remain = _bufLen - count;
+        if (remain > 0)
+        {
+            Buffer.BlockCopy(_buf, count, _buf, 0, remain);
+        }
+        _bufLen = Math.Max(0, remain);
     }
 
     private void CheckBoundary(byte b0, byte b1, byte b2, List<AccessUnit> output)
@@ -150,10 +171,7 @@ public sealed class AnnexBSplitter
 
         var target = info.ParamSet ? _curConfig : _curData;
         target.Write(StartCode, 0, StartCode.Length);
-        for (int i = start; i < end; i++)
-        {
-            target.WriteByte(_buf[i]);
-        }
+        target.Write(_buf, start, trimmedLen);
 
         _curIsKeyframe |= info.Key;
         _curHasVcl |= info.Vcl;
@@ -204,10 +222,9 @@ public sealed class AnnexBSplitter
         }
     }
 
-    private static StartCodeHit? FindStartCode(List<byte> buf, int from)
+    private static StartCodeHit? FindStartCode(byte[] buf, int from, int count)
     {
         int i = from;
-        int count = buf.Count;
         while (i + 3 <= count)
         {
             if (buf[i + 2] > 1)

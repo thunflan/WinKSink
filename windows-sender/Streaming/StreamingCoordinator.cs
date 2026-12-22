@@ -428,8 +428,8 @@ public sealed class StreamingCoordinator : IDisposable
                 break;
 
             case "IDR":
-                Log("Tablet solicitou resync de keyframe (IDR).");
-                RequestEncoderRestart();
+                // Não reinicia o processo FFmpeg (o GOP periódico entrega novo keyframe sem congelar a tela)
+                Log("Tablet solicitou resync de keyframe (aguardando próximo IDR).");
                 break;
 
             case "PING" when parts.Length >= 2:
@@ -484,9 +484,9 @@ public sealed class StreamingCoordinator : IDisposable
 
     private static int SendBufferForMode(int mode) => mode switch
     {
-        0 => 48 * 1024,
-        1 => 96 * 1024,
-        _ => 256 * 1024
+        0 => 256 * 1024,
+        1 => 384 * 1024,
+        _ => 512 * 1024
     };
 
     public void Dispose()
