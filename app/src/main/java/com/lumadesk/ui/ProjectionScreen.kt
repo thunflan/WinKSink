@@ -329,9 +329,9 @@ fun ProjectionScreen(
             )
         }
 
-        // Pílula efêmera de conexão (some após 3 segundos)
+        // Pílula efêmera de conexão (some após 3s) ou aviso de reconexão breve (Connection Loss Delay)
         AnimatedVisibility(
-            visible = showConnectBanner && !hudExpanded,
+            visible = (showConnectBanner || state.isReconnecting) && !hudExpanded,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -350,11 +350,15 @@ fun ProjectionScreen(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(ObsidianColors.Success)
+                        .background(if (state.isReconnecting) ObsidianColors.Warning else ObsidianColors.Success)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Conectado • ${stats.transportLabel} • ${stats.codecName}",
+                    text = if (state.isReconnecting) {
+                        "Reconectando ao Windows..."
+                    } else {
+                        "Conectado • ${stats.transportLabel} • ${stats.codecName}"
+                    },
                     color = ObsidianColors.TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
@@ -443,9 +447,9 @@ fun ProjectionScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "${stats.fps} FPS • ${String.format(Locale.US, "%.1f", stats.decodeLatencyMs)} ms • ${stats.transportLabel}",
+                                text = "${stats.fps}/${stats.receivedFps} FPS • P50 ${String.format(Locale.US, "%.1f", stats.decodeLatencyMs)}ms • P95 ${String.format(Locale.US, "%.1f", stats.decodeP95Ms)}ms",
                                 color = ObsidianColors.Accent,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
@@ -466,20 +470,32 @@ fun ProjectionScreen(
                         }
                     }
 
-                    // Telemetria compacta
-                    Row(
+                    // Telemetria detalhada (estilo Moonlight/spacedesk)
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(ObsidianColors.BgSurface)
                             .border(1.dp, ObsidianColors.BorderSubtle, RoundedCornerShape(10.dp))
                             .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        StatMini("Vídeo", "${stats.resolution}")
-                        StatMini("Banda", "${String.format(Locale.US, "%.1f", stats.bitrateMbps)}M")
-                        StatMini("RTT", "${stats.rttMs}ms")
-                        StatMini("Codec", stats.codecName)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            StatMini("Vídeo", stats.resolution)
+                            StatMini("Banda", "${String.format(Locale.US, "%.1f", stats.bitrateMbps)}M")
+                            StatMini("RTT", "${stats.rttMs}ms")
+                            StatMini("FEC/Drop", "${stats.fecRecovered}/${stats.droppedFrames}")
+                        }
+                        Text(
+                            text = "Decoder: ${stats.decoderName} • ${stats.transportLabel}",
+                            color = ObsidianColors.TextMuted,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1
+                        )
                     }
 
                     // Botões rápidos: Áudio, Proporção, Barra de Atalhos

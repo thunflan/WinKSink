@@ -13,7 +13,8 @@ public sealed record FfmpegStreamSpec(
     int ScalePercent,
     string Codec, // "h264" or "hevc"
     int CaptureMode, // 0=Auto, 1=DXGI, 2=GDI
-    int EncoderChoice // 0=Auto, 1=NVENC, 2=QSV, 3=AMF, 4=CPU
+    int EncoderChoice, // 0=Auto, 1=NVENC, 2=QSV, 3=AMF, 4=CPU
+    bool UseUdpFec = false
 );
 
 public enum FfmpegRunOutcome
@@ -28,11 +29,13 @@ public enum FfmpegRunOutcome
 /// - NUNCA corta frames no meio do pipe: usa apenas fronteiras exatas de Access Unit no AnnexBSplitter,
 ///   fazendo FlushPending apenas após 40 ms reais de silêncio (tela estática).
 /// - Pipeline Zero-Copy na GPU para ddagrab + NVENC/AMF/QSV (evita hwdownload + swscale na CPU).
-/// - VBV folgado (bufsize 2x), GOP de 2 segundos e profile high para texto nítido sem macroblocos.
-/// - Fallback automático: ddagrab-gpu -> ddagrab-cpu -> gdigrab e GPU -> CPU.
+/// - Fila curta de envio (max 3 frames, DropOldest em UDP) para backpressure estilo spacedesk/Moonlight.
+/// - Tuning estilo Sunshine: spatial-aq, rc-lookahead=0, VBV 2x e profile high.
 /// </summary>
 public sealed class FfmpegRunner
 {
+    private readonly record struct PendingUdpFrame(byte[] Data, byte Flags, long PtsUs);
+
     private readonly object _procLock = new();
     private Process? _activeProcess;
     private bool _probedFilters;
@@ -77,7 +80,8 @@ public sealed class FfmpegRunner
         LumaFrameWriter writer,
         Func<bool> isRestartRequested,
         Action<string> log,
-        CancellationToken token)
+        CancellationToken token,
+        Action<byte[], byte, long>? udpVideoSink = null)
     {
         bool isHevc = string.Equals(spec.Codec, "hevc", StringComparison.OrdinalIgnoreCase);
         var videoCodec = isHevc ? VideoCodec.Hevc : VideoCodec.Avc;
@@ -102,7 +106,8 @@ public sealed class FfmpegRunner
 
                 writer.WriteStreamConfig(isHevc ? "hevc" : "h264", outW, outH, spec.Fps);
                 var args = BuildArgs(spec, outW, outH, encoder, capture, isHevc, _ddagrabHasDupFrames);
-                log($"FFmpeg: {capture} + {encoder} • {outW}×{outH}@{spec.Fps} • {spec.Bitrate}");
+                var modeTag = spec.UseUdpFec && udpVideoSink != null ? "UDP+FEC" : "TCP";
+                log($"FFmpeg [{modeTag}]: {capture} + {encoder} • {outW}×{outH}@{spec.Fps} • {spec.Bitrate}");
 
                 lock (_stderrRing) _stderrRing.Clear();
                 var startedAt = Stopwatch.GetTimestamp();
@@ -178,6 +183,31 @@ public sealed class FfmpegRunner
                         }
                     }, token);
 
+                    Channel<PendingUdpFrame>? udpChannel = null;
+                    Task? udpSenderTask = null;
+                    if (spec.UseUdpFec && udpVideoSink != null)
+                    {
+                        // Fila curta de 3 quadros (DropOldest): evita acúmulo de atraso sob congestionamento
+                        udpChannel = Channel.CreateBounded<PendingUdpFrame>(new BoundedChannelOptions(3)
+                        {
+                            FullMode = BoundedChannelFullMode.DropOldest,
+                            SingleReader = true,
+                            SingleWriter = true
+                        });
+                        var chReader = udpChannel.Reader;
+                        udpSenderTask = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await foreach (var f in chReader.ReadAllAsync(token))
+                                {
+                                    udpVideoSink(f.Data, f.Flags, f.PtsUs);
+                                }
+                            }
+                            catch { }
+                        }, token);
+                    }
+
                     var splitter = new AnnexBSplitter(videoCodec);
                     var aus = new List<AccessUnit>(8);
                     byte[]? lastConfig = null;
@@ -202,7 +232,7 @@ public sealed class FfmpegRunner
                                 // 40 ms de silêncio real (tela estática): o último frame está 100% completo -> envia!
                                 aus.Clear();
                                 splitter.FlushPending(aus);
-                                EmitAccessUnits(aus, writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
+                                EmitAccessUnits(aus, writer, udpChannel?.Writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
                                 continue;
                             }
                         }
@@ -216,7 +246,7 @@ public sealed class FfmpegRunner
                             {
                                 if (nextChunk.Length > 0) splitter.Push(nextChunk, aus);
                             }
-                            EmitAccessUnits(aus, writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
+                            EmitAccessUnits(aus, writer, udpChannel?.Writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
                         }
                     }
 
@@ -225,12 +255,14 @@ public sealed class FfmpegRunner
                     {
                         aus.Clear();
                         splitter.FlushPending(aus);
-                        EmitAccessUnits(aus, writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
+                        EmitAccessUnits(aus, writer, udpChannel?.Writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
                     }
 
+                    udpChannel?.Writer.TryComplete();
                     KillActive();
                     try { await Task.WhenAny(readerTask, Task.Delay(300)); } catch { }
                     try { await Task.WhenAny(stderrTask, Task.Delay(300)); } catch { }
+                    if (udpSenderTask != null) try { await Task.WhenAny(udpSenderTask, Task.Delay(200)); } catch { }
                 }
                 catch (OperationCanceledException)
                 {
@@ -279,6 +311,7 @@ public sealed class FfmpegRunner
     private static void EmitAccessUnits(
         List<AccessUnit> aus,
         LumaFrameWriter writer,
+        ChannelWriter<PendingUdpFrame>? udpQueue,
         byte codecFlag,
         long startTicks,
         ref byte[]? lastConfig,
@@ -306,7 +339,14 @@ public sealed class FfmpegRunner
             {
                 byte flags = codecFlag;
                 if (au.IsKeyframe) flags |= LumaFrameProtocol.FlagKeyframe;
-                writer.WriteFrame(LumaFrameProtocol.TypeVideoFrame, flags, au.Data, ptsUs);
+                if (udpQueue != null)
+                {
+                    udpQueue.TryWrite(new PendingUdpFrame(au.Data, flags, ptsUs));
+                }
+                else
+                {
+                    writer.WriteFrame(LumaFrameProtocol.TypeVideoFrame, flags, au.Data, ptsUs);
+                }
                 producedVideo = true;
             }
         }
@@ -447,8 +487,8 @@ public sealed class FfmpegRunner
         var mon = spec.Monitor;
         int srcW = Math.Max(16, mon.Width & ~1);
         int srcH = Math.Max(16, mon.Height & ~1);
-        // GOP de 2 segundos evita pico de macroblocos e melhora nitidez de texto
-        int gop = Math.Max(60, spec.Fps * 2);
+        // Em UDP+FEC usamos GOP de 1s para recuperação ultrarrápida; em TCP, 2s para máxima nitidez
+        int gop = spec.UseUdpFec ? Math.Max(30, spec.Fps) : Math.Max(60, spec.Fps * 2);
         var fmt = isHevc ? "hevc" : "h264";
         var b = spec.Bitrate;
         var buf = DoubleBitrate(b);
@@ -457,7 +497,7 @@ public sealed class FfmpegRunner
         var encoderArgs = encoder switch
         {
             "h264_nvenc" or "hevc_nvenc" =>
-                $"-c:v {encoder} -preset p2 -tune ull -zerolatency 1 -delay 0 -forced-idr 1 -rc vbr -cq 20 -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
+                $"-c:v {encoder} -preset p2 -tune ull -zerolatency 1 -delay 0 -rc-lookahead 0 -spatial-aq 1 -forced-idr 1 -rc vbr -cq 20 -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
             "h264_qsv" or "hevc_qsv" =>
                 $"-c:v {encoder} -preset veryfast -async_depth 1 -low_delay_brc 1 -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
             "h264_amf" or "hevc_amf" =>

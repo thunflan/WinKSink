@@ -134,4 +134,83 @@ class ProtocolAndViewportTest {
         assertEquals(45, tx)
         assertEquals(0, ty)
     }
+
+    private fun buildUdpPacket(
+        frameId: Int,
+        blockIndex: Int,
+        shardIndex: Int,
+        dataCount: Int,
+        totalDataShards: Int,
+        flags: Int,
+        ptsMs: Int,
+        payload: ByteArray
+    ): ByteArray {
+        val baos = ByteArrayOutputStream(com.lumadesk.protocol.LumaUdpReassembler.HEADER_SIZE + payload.size)
+        DataOutputStream(baos).apply {
+            writeShort(com.lumadesk.protocol.LumaUdpReassembler.MAGIC)
+            writeInt(frameId)
+            writeShort(blockIndex)
+            writeByte(shardIndex)
+            writeByte(dataCount)
+            writeShort(totalDataShards)
+            writeByte(flags)
+            writeByte(0)
+            writeShort(payload.size)
+            writeInt(ptsMs)
+            write(payload)
+        }
+        return baos.toByteArray()
+    }
+
+    @Test
+    fun udpReassemblerRecoversLostShardWithXorFecAndEvictsStaleSlots() {
+        val reassembler = com.lumadesk.protocol.LumaUdpReassembler()
+        val shardSize = com.lumadesk.protocol.LumaUdpReassembler.MAX_SHARD_PAYLOAD
+        // 10 shards: bloco 0 (8 shards) + bloco 1 (2 shards: 1360 + 400)
+        val original = ByteArray(9 * shardSize + 400) { i -> ((i * 29 + 13) and 0xFF).toByte() }
+        val flags = com.lumadesk.protocol.LumaUdpReassembler.FLAG_KEYFRAME or
+            com.lumadesk.protocol.LumaUdpReassembler.FLAG_HEVC or
+            com.lumadesk.protocol.LumaUdpReassembler.FLAG_HAS_FEC
+
+        // Gera pacotes do bloco 0 (8 shards + 1 paridade) e simula perda do shard 2
+        val parity0 = ByteArray(shardSize)
+        var assembled: com.lumadesk.protocol.LumaUdpReassembler.AssembledFrame? = null
+        for (i in 0 until 8) {
+            val slice = original.copyOfRange(i * shardSize, (i + 1) * shardSize)
+            for (b in 0 until shardSize) parity0[b] = (parity0[b].toInt() xor slice[b].toInt()).toByte()
+            if (i == 2) continue // simula perda no Wi-Fi!
+            val pkt = buildUdpPacket(10, 0, i, 8, 10, flags, 500, slice)
+            assertNull(reassembler.onPacket(pkt, pkt.size))
+        }
+        // Envia paridade do bloco 0 -> recupera shard 2
+        val parityPkt0 = buildUdpPacket(10, 0, 8, 8, 10, flags, 500, parity0)
+        assertNull(reassembler.onPacket(parityPkt0, parityPkt0.size))
+
+        // Envia bloco 1 (2 shards sem perda)
+        val s8 = original.copyOfRange(8 * shardSize, 9 * shardSize)
+        val s9 = original.copyOfRange(9 * shardSize, original.size)
+        val pkt8 = buildUdpPacket(10, 1, 0, 2, 10, flags, 500, s8)
+        val pkt9 = buildUdpPacket(10, 1, 1, 2, 10, flags, 500, s9)
+        assertNull(reassembler.onPacket(pkt8, pkt8.size))
+        assembled = reassembler.onPacket(pkt9, pkt9.size)
+
+        assertNotNull(assembled)
+        assertTrue(assembled!!.recoveredByFec)
+        assertTrue(assembled.isKeyframe)
+        assertTrue(assembled.isHevc)
+        assertEquals(500_000L, assembled.ptsUs)
+        assertArrayEquals(original, assembled.data)
+        assertEquals(1L, reassembler.fecRecoveredFramesCount)
+        assertEquals(0L, reassembler.droppedFramesCount)
+
+        // Testa fila curta (max 2 slots): envia frames 11, 12 incompletos e 13 -> evicção do 11
+        val dummy = byteArrayOf(1, 2, 3, 4)
+        val p11 = buildUdpPacket(11, 0, 0, 2, 2, 0, 516, dummy)
+        val p12 = buildUdpPacket(12, 0, 0, 2, 2, 0, 533, dummy)
+        val p13 = buildUdpPacket(13, 0, 0, 2, 2, 0, 550, dummy)
+        assertNull(reassembler.onPacket(p11, p11.size))
+        assertNull(reassembler.onPacket(p12, p12.size))
+        assertNull(reassembler.onPacket(p13, p13.size))
+        assertEquals(1L, reassembler.droppedFramesCount)
+    }
 }

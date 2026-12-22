@@ -61,12 +61,13 @@ enum class TouchMode(val label: String) {
 data class LumaSessionState(
     val isListening: Boolean = false,
     val isConnected: Boolean = false,
+    val isReconnecting: Boolean = false,
     val connectedHost: String = "",
     val statusMessage: String = "Pronto para conectar",
     val endpoints: List<NetworkEndpoint> = emptyList(),
     val qualityIndex: Int = 2, // Alta (14M / 100%)
     val targetFps: Int = 60,
-    val latencyMode: Int = 0, // 0=Zero, 1=Equilibrado, 2=Estável
+    val latencyMode: Int = 1, // 0=Zero, 1=Equilibrado (Choreographer), 2=Estável
     val codec: String = "h264",
     val hevcSupported: Boolean = false,
     val audioEnabled: Boolean = false,
@@ -81,6 +82,7 @@ data class LumaSessionState(
  */
 object LumaSessionController {
     private const val PREFS_NAME = "lumadesk_prefs"
+    private const val RECONNECT_GRACE_MS = 5_000L
 
     val metrics = StreamMetrics()
     private val audioPlayer = LowLatencyAudioPlayer()
@@ -94,15 +96,18 @@ object LumaSessionController {
     private var scope: CoroutineScope? = null
 
     private var streamServer: LumaStreamServer? = null
+    private var udpReceiver: com.lumadesk.network.LumaUdpReceiver? = null
     private var controlServer: ControlChannelServer? = null
     private var discoveryResponder: DiscoveryResponder? = null
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
 
     private var streamJob: Job? = null
+    private var udpJob: Job? = null
     private var controlJob: Job? = null
     private var discoveryJob: Job? = null
     private var endpointPollJob: Job? = null
+    private var reconnectGraceJob: Job? = null
 
     fun init(context: Context) {
         if (appContext != null) return
@@ -121,7 +126,7 @@ object LumaSessionController {
             endpoints = NetworkAddresses.listEndpoints(),
             qualityIndex = p.getInt("quality_index", 2).coerceIn(0, QUALITY_PRESETS.lastIndex),
             targetFps = p.getInt("target_fps", 60),
-            latencyMode = p.getInt("latency_mode", 0).coerceIn(0, 2),
+            latencyMode = p.getInt("latency_mode", 1).coerceIn(0, 2),
             codec = p.getString("codec", "h264") ?: "h264",
             hevcSupported = hevcOk,
             audioEnabled = savedAudio,
@@ -161,9 +166,13 @@ object LumaSessionController {
             metrics = metrics,
             audioPlayer = audioPlayer,
             onClientConnected = { host, transport ->
+                reconnectGraceJob?.cancel()
+                reconnectGraceJob = null
+                udpReceiver?.resetReassembler()
                 _state.update {
                     it.copy(
                         isConnected = true,
+                        isReconnecting = false,
                         connectedHost = host,
                         statusMessage = "Conectado via $transport ($host)"
                     )
@@ -173,16 +182,37 @@ object LumaSessionController {
                 LumaSessionService.updateNotification(ctx, "Conectado via $transport ($host)")
             },
             onClientDisconnected = { reason ->
-                metrics.reset()
-                _state.update {
-                    it.copy(
-                        isConnected = false,
-                        connectedHost = "",
-                        statusMessage = if (it.isListening) "Aguardando reconexão..." else reason
-                    )
-                }
-                if (_state.value.isListening) {
-                    LumaSessionService.updateNotification(ctx, "Aguardando Windows...")
+                if (_state.value.isListening && _state.value.isConnected) {
+                    // Preserva a tela por 5s durante oscilações breves (estilo Connection Loss Delay)
+                    _state.update {
+                        it.copy(isReconnecting = true, statusMessage = "Reconectando...")
+                    }
+                    reconnectGraceJob?.cancel()
+                    reconnectGraceJob = s.launch {
+                        delay(RECONNECT_GRACE_MS)
+                        metrics.reset()
+                        _state.update {
+                            it.copy(
+                                isConnected = false,
+                                isReconnecting = false,
+                                connectedHost = "",
+                                statusMessage = if (it.isListening) "Aguardando Windows..." else reason
+                            )
+                        }
+                        if (_state.value.isListening) {
+                            LumaSessionService.updateNotification(ctx, "Aguardando Windows...")
+                        }
+                    }
+                } else {
+                    metrics.reset()
+                    _state.update {
+                        it.copy(
+                            isConnected = false,
+                            isReconnecting = false,
+                            connectedHost = "",
+                            statusMessage = if (it.isListening) "Aguardando Windows..." else reason
+                        )
+                    }
                 }
             },
             onKeyframeNeeded = { ctrl.sendIdrRequest() },
@@ -192,6 +222,22 @@ object LumaSessionController {
         ).also { it.setLatencyMode(_state.value.latencyMode) }
         streamServer = stream
         streamJob = s.launch { stream.start() }
+
+        val udp = com.lumadesk.network.LumaUdpReceiver(
+            onVideoFrame = { frame ->
+                stream.submitExternalVideoFrame(
+                    data = frame.data,
+                    length = frame.data.size,
+                    ptsUs = frame.ptsUs,
+                    isKeyframe = frame.isKeyframe,
+                    recoveredByFec = frame.recoveredByFec
+                )
+            },
+            onBytesReceived = { bytes -> metrics.onVideoBytesReceived(bytes) },
+            onFramesDropped = { delta -> metrics.onFrameDropped(delta) }
+        )
+        udpReceiver = udp
+        udpJob = s.launch { udp.start() }
 
         val disc = DiscoveryResponder(
             screenSizeProvider = { readScreenSize(ctx) },
@@ -214,7 +260,11 @@ object LumaSessionController {
     }
 
     fun stopListening() {
+        reconnectGraceJob?.cancel()
+        reconnectGraceJob = null
         controlServer?.sendReleaseAll()
+        udpReceiver?.stop()
+        udpReceiver = null
         streamServer?.stop()
         streamServer = null
         controlServer?.stop()
@@ -222,6 +272,7 @@ object LumaSessionController {
         discoveryResponder?.stop()
         discoveryResponder = null
 
+        udpJob?.cancel()
         streamJob?.cancel()
         controlJob?.cancel()
         discoveryJob?.cancel()
@@ -236,6 +287,7 @@ object LumaSessionController {
             it.copy(
                 isListening = false,
                 isConnected = false,
+                isReconnecting = false,
                 connectedHost = "",
                 statusMessage = "Pausado"
             )

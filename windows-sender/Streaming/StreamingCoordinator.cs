@@ -241,6 +241,7 @@ public sealed class StreamingCoordinator : IDisposable
             UpdateAudioState();
 
             // Loop do FFmpeg (suporta reinício limpo em trocas ao vivo sem derrubar o socket!)
+            uint udpFrameId = 0;
             try
             {
                 do
@@ -250,6 +251,32 @@ public sealed class StreamingCoordinator : IDisposable
                     if (mon == null) throw new InvalidOperationException("Nenhum monitor disponível.");
 
                     mediaTcp.SendBufferSize = SendBufferForMode(_settings.LatencyMode);
+                    bool useUdp = IsUdpFecEnabled();
+                    using var udpClient = useUdp ? CreateUdpVideoClient(host, mediaPort + 3) : null;
+                    Action<byte[], byte, long>? udpSink = null;
+                    if (udpClient != null)
+                    {
+                        Log($"Transporte de vídeo: UDP + XOR FEC (:{mediaPort + 3}, Zero-ADM outbound)");
+                        udpSink = (data, flags, ptsUs) =>
+                        {
+                            var packets = LumaUdpFec.PacketizeFrame(
+                                ++udpFrameId,
+                                data,
+                                flags,
+                                (uint)(ptsUs / 1000L),
+                                enableFec: true);
+                            foreach (var pkt in packets)
+                            {
+                                try { udpClient.Send(pkt, pkt.Length); }
+                                catch { break; }
+                            }
+                        };
+                    }
+                    else
+                    {
+                        Log($"Transporte de vídeo: TCP direto (:{mediaPort})");
+                    }
+
                     var preset = _settings.CurrentPreset;
                     var spec = new FfmpegStreamSpec(
                         Monitor: mon,
@@ -259,7 +286,8 @@ public sealed class StreamingCoordinator : IDisposable
                         ScalePercent: preset.ScalePercent,
                         Codec: _settings.Codec,
                         CaptureMode: _settings.CaptureMode,
-                        EncoderChoice: _settings.EncoderChoice);
+                        EncoderChoice: _settings.EncoderChoice,
+                        UseUdpFec: useUdp);
 
                     EmitCurrentConnectedState();
                     var outcome = await _ffmpeg.RunOnceAsync(
@@ -268,7 +296,8 @@ public sealed class StreamingCoordinator : IDisposable
                         writer,
                         () => _restartRequested,
                         Log,
-                        connToken);
+                        connToken,
+                        udpSink);
 
                     if (outcome == FfmpegRunOutcome.Stopped || outcome == FfmpegRunOutcome.Failed)
                         break;
@@ -465,12 +494,32 @@ public sealed class StreamingCoordinator : IDisposable
         }
     }
 
+    private bool IsUdpFecEnabled() =>
+        _settings.TransportMode == 1 ||
+        (_settings.TransportMode == 0 && !_activeTransport.Contains("USB", StringComparison.OrdinalIgnoreCase));
+
+    private static UdpClient? CreateUdpVideoClient(string host, int udpPort)
+    {
+        try
+        {
+            var udp = new UdpClient();
+            udp.Client.SendBufferSize = 2 * 1024 * 1024;
+            udp.Connect(host, udpPort);
+            return udp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private void EmitCurrentConnectedState()
     {
         var codec = _settings.Codec.Equals("hevc", StringComparison.OrdinalIgnoreCase) ? "HEVC" : "H.264";
         var enc = _ffmpeg.ActiveEncoderLabel;
+        var proto = IsUdpFecEnabled() ? "UDP+FEC" : "TCP";
         var audio = _settings.AudioEnabled ? " • Áudio" : "";
-        var telemetry = $"{_settings.Fps} FPS • {codec} • {enc} • {_activeTransport}{audio}";
+        var telemetry = $"{_settings.Fps} FPS • {codec} • {enc} • {proto} ({_activeTransport}){audio}";
         EmitState(true, true, $"Transmitindo para {_activeHost}", telemetry);
     }
 

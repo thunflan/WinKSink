@@ -145,6 +145,52 @@ public class ProtocolTests
         }
     }
 
+    [Fact]
+    public void LumaUdpFec_PacketizesMultiBlockAndRecoversLostDataShardWithXorParity()
+    {
+        // 10 shards: bloco 0 com 8 shards (8*1360) + bloco 1 com 2 shards (1360 + 500)
+        int totalLen = 9 * LumaUdpFec.MaxShardPayload + 500;
+        var frame = new byte[totalLen];
+        for (int i = 0; i < frame.Length; i++) frame[i] = (byte)((i * 31 + 7) & 0xFF);
+
+        var packets = LumaUdpFec.PacketizeFrame(
+            frameId: 42,
+            frameData: frame,
+            baseFlags: LumaUdpFec.FlagKeyframe | LumaUdpFec.FlagHevc,
+            ptsMs: 12345,
+            enableFec: true);
+
+        // Bloco 0: 8 dados + 1 paridade = 9; Bloco 1: 2 dados + 1 paridade = 3 -> 12 pacotes
+        Assert.Equal(12, packets.Count);
+
+        // Verifica cabeçalho Big-Endian do primeiro pacote
+        var first = packets[0];
+        Assert.Equal(LumaUdpFec.Magic, BinaryPrimitives.ReadUInt16BigEndian(first.AsSpan(0, 2)));
+        Assert.Equal(42u, BinaryPrimitives.ReadUInt32BigEndian(first.AsSpan(2, 4)));
+        Assert.Equal(0, BinaryPrimitives.ReadUInt16BigEndian(first.AsSpan(6, 2)));
+        Assert.Equal(0, first[8]);
+        Assert.Equal(8, first[9]);
+        Assert.Equal(10, BinaryPrimitives.ReadUInt16BigEndian(first.AsSpan(10, 2)));
+        Assert.Equal((byte)(LumaUdpFec.FlagKeyframe | LumaUdpFec.FlagHevc | LumaUdpFec.FlagHasFec), first[12]);
+        Assert.Equal(LumaUdpFec.MaxShardPayload, BinaryPrimitives.ReadUInt16BigEndian(first.AsSpan(14, 2)));
+        Assert.Equal(12345u, BinaryPrimitives.ReadUInt32BigEndian(first.AsSpan(16, 4)));
+
+        // Simula perda do shard 3 no bloco 0 e recupera via XOR com a paridade (packets[8])
+        var parityBlock0 = packets[8];
+        Assert.Equal(8, parityBlock0[8]); // shardIndex == dataCount => parity
+        var recovered = parityBlock0.AsSpan(LumaUdpFec.HeaderSize).ToArray();
+        for (int i = 0; i < 8; i++)
+        {
+            if (i == 3) continue;
+            var shardPayload = packets[i].AsSpan(LumaUdpFec.HeaderSize);
+            for (int b = 0; b < shardPayload.Length; b++)
+                recovered[b] ^= shardPayload[b];
+        }
+
+        var expectedShard3 = frame.AsSpan(3 * LumaUdpFec.MaxShardPayload, LumaUdpFec.MaxShardPayload).ToArray();
+        Assert.Equal(expectedShard3, recovered);
+    }
+
     private static byte[] ConcatWithStartCodes(params byte[][] nals)
     {
         using var ms = new MemoryStream();

@@ -62,6 +62,7 @@ public sealed class MainWindow : Window
     private readonly ComboBox _captureCombo = ObsidianTheme.CreateDarkComboBox(32);
     private readonly ComboBox _encoderCombo = ObsidianTheme.CreateDarkComboBox(32);
     private readonly ComboBox _audioDeviceCombo = ObsidianTheme.CreateDarkComboBox(32);
+    private readonly ComboBox _transportCombo = ObsidianTheme.CreateDarkComboBox(32);
     private readonly CheckBox _inputCheck;
     private readonly CheckBox _trayCheck;
     private readonly Border _logContainer;
@@ -422,6 +423,13 @@ public sealed class MainWindow : Window
         AddLabeled(grid, 1, 2, "Captura", _captureCombo);
         AddLabeled(grid, 2, 0, "Encoder", _encoderCombo);
         AddLabeled(grid, 2, 2, "Saída de áudio", _audioDeviceCombo);
+        var transportContainer = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+        transportContainer.Children.Add(ObsidianTheme.CreateSectionLabel("Transporte de vídeo"));
+        transportContainer.Children.Add(_transportCombo);
+        Grid.SetRow(transportContainer, 3);
+        Grid.SetColumn(transportContainer, 0);
+        Grid.SetColumnSpan(transportContainer, 3);
+        grid.Children.Add(transportContainer);
         panel.Children.Add(grid);
 
         _inputCheck.Margin = new Thickness(0, 2, 0, 6);
@@ -507,7 +515,7 @@ public sealed class MainWindow : Window
         };
 
         _latencyCombo.Items.Add("Zero (Direto)");
-        _latencyCombo.Items.Add("Equilibrado");
+        _latencyCombo.Items.Add("Equilibrado (Pacing)");
         _latencyCombo.Items.Add("Estável");
         _latencyCombo.SelectionChanged += (_, _) =>
         {
@@ -550,6 +558,17 @@ public sealed class MainWindow : Window
                 _settings.Save();
                 _coordinator.ApplyLiveSettings();
             }
+        };
+
+        _transportCombo.Items.Add("Auto (USB→TCP / Wi-Fi→UDP+FEC)");
+        _transportCombo.Items.Add("UDP + FEC (Moonlight)");
+        _transportCombo.Items.Add("TCP (spacedesk)");
+        _transportCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            _settings.TransportMode = Math.Clamp(_transportCombo.SelectedIndex, 0, 2);
+            _settings.Save();
+            _coordinator.ApplyLiveSettings();
         };
     }
 
@@ -607,6 +626,7 @@ public sealed class MainWindow : Window
         _latencyCombo.SelectedIndex = Math.Clamp(_settings.LatencyMode, 0, 2);
         _captureCombo.SelectedIndex = Math.Clamp(_settings.CaptureMode, 0, 2);
         _encoderCombo.SelectedIndex = Math.Clamp(_settings.EncoderChoice, 0, 4);
+        _transportCombo.SelectedIndex = Math.Clamp(_settings.TransportMode, 0, 2);
         _suppressEvents = false;
     }
 

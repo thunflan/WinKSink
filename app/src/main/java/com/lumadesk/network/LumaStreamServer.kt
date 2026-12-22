@@ -179,6 +179,7 @@ class LumaStreamServer(
                     LumaFrameProtocol.TYPE_VIDEO_FRAME -> {
                         if (pkt.length > 0) {
                             metrics.onVideoBytesReceived(LumaFrameProtocol.HEADER_SIZE + pkt.length)
+                            metrics.onFrameReceived(recoveredByFec = false)
                             synchronized(decoderLock) {
                                 if (pkt.isKeyframe) {
                                     cachedKeyframe = pkt.data.copyOf(pkt.length)
@@ -203,6 +204,28 @@ class LumaStreamServer(
         }
     }
 
+    /**
+     * Recebe quadros reconstruídos via UDP + XOR FEC (porta :9003) e alimenta
+     * o mesmo MediaCodec e cache de keyframe sem head-of-line blocking do TCP.
+     */
+    fun submitExternalVideoFrame(
+        data: ByteArray,
+        length: Int,
+        ptsUs: Long,
+        isKeyframe: Boolean,
+        recoveredByFec: Boolean
+    ) {
+        if (!running || length <= 0) return
+        metrics.onFrameReceived(recoveredByFec = recoveredByFec)
+        synchronized(decoderLock) {
+            if (isKeyframe) {
+                cachedKeyframe = data.copyOf(length)
+                cachedKeyframePtsUs = ptsUs
+            }
+            videoDecoder?.submitFrame(data, length, ptsUs, isKeyframe)
+        }
+    }
+
     private fun rebuildDecoderLocked(replayCache: Boolean) {
         videoDecoder?.release()
         videoDecoder = null
@@ -217,6 +240,7 @@ class LumaStreamServer(
             codecMime = mime,
             width = currentConfig.width,
             height = currentConfig.height,
+            targetFps = currentConfig.fps,
             onKeyframeNeeded = onKeyframeNeeded
         ).also {
             it.latencyMode = latencyMode
