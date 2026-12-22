@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startReceiver() {
+        ensureWifiDirectPermissions()
         sessionManager.startAdvertising()
         val server = RtspWfdServer(
             audioEnabledProvider = { audioEnabled },
@@ -116,6 +117,18 @@ class MainActivity : ComponentActivity() {
         )
         rtspServer = server
         rtspJob = lifecycleScope.launch { server.start() }
+    }
+
+    private fun ensureWifiDirectPermissions() {
+        val perms = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(android.Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        val missing = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), 2001)
+        }
     }
 
     private fun startMediaPipeline(surface: Surface) {

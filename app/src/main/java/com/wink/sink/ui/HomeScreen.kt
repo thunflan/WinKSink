@@ -140,18 +140,26 @@ fun HomeScreen(
         }
 
         if (receiverState is ReceiverState.WaitingForWindows) {
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             Text(
                 text = "No Windows, pressione Win + K e selecione \"${receiverState.deviceName}\"",
                 color = Color(0xFF58A6FF),
                 fontSize = 14.sp
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = receiverState.diagnostic,
-                color = Color(0xFF6E7681),
-                fontSize = 11.sp
-            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Card(
+                modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0D12))
+            ) {
+                Text(
+                    text = receiverState.diagnostic,
+                    color = Color(0xFF8B949E),
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
         }
     }
 }
