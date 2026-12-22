@@ -30,6 +30,7 @@ public sealed class StreamingCoordinator : IDisposable
     private readonly WasapiAudioStreamer _audio = new();
 
     private CancellationTokenSource? _sessionCts;
+    private CancellationTokenSource? _activeAttemptCts;
     private volatile bool _restartRequested;
     private MonitorTarget? _activeMonitor;
     private LumaFrameWriter? _activeWriter;
@@ -56,11 +57,12 @@ public sealed class StreamingCoordinator : IDisposable
         _activeMonitor = monitor;
         _activeHost = host;
         _activeTransport = transportLabel;
-        _sessionCts = new CancellationTokenSource();
-        var token = _sessionCts.Token;
+        var cts = new CancellationTokenSource();
+        _sessionCts = cts;
+        var token = cts.Token;
 
-        EmitState(true, false, $"Conectando em {host} ({transportLabel})...", "");
-        _ = Task.Run(() => RunWithReconnectAsync(host, mediaPort, mediaPort + 1, token), token);
+        EmitState(true, false, $"Conectando em {host}:{mediaPort} ({transportLabel})...", "");
+        _ = Task.Run(() => RunWithReconnectAsync(cts, host, mediaPort, mediaPort + 1, token), token);
     }
 
     public void UpdateMonitor(MonitorTarget monitor)
@@ -71,9 +73,19 @@ public sealed class StreamingCoordinator : IDisposable
 
     public void ApplyLiveSettings()
     {
-        SendSyncToAndroid();
-        UpdateAudioState();
-        RequestEncoderRestart();
+        _settings.Save();
+        if (IsConnected)
+        {
+            Log("Aplicando novos ajustes de vídeo...");
+            SendSyncToAndroid();
+            UpdateAudioState();
+            RequestEncoderRestart();
+        }
+        else if (IsActive)
+        {
+            Log("Tentando reconectar imediatamente com os novos ajustes...");
+            try { _activeAttemptCts?.Cancel(); } catch { }
+        }
     }
 
     public void ToggleAudio()
@@ -111,137 +123,168 @@ public sealed class StreamingCoordinator : IDisposable
         EmitState(false, false, "Desconectado", "");
     }
 
-    private async Task RunWithReconnectAsync(string host, int mediaPort, int controlPort, CancellationToken token)
+    private async Task RunWithReconnectAsync(CancellationTokenSource myCts, string host, int mediaPort, int controlPort, CancellationToken token)
     {
-        var ffmpegPath = FfmpegRunner.FindFfmpeg();
-        if (ffmpegPath == null)
+        try
         {
-            Log("ERRO: ffmpeg.exe não encontrado na pasta do LumaDesk.exe.");
-            EmitState(false, false, "ffmpeg.exe ausente", "");
-            _sessionCts = null;
-            return;
+            var ffmpegPath = FfmpegRunner.FindFfmpeg();
+            if (ffmpegPath == null)
+            {
+                Log("ERRO: ffmpeg.exe não encontrado na pasta do LumaDesk.exe.");
+                EmitState(false, false, "ffmpeg.exe ausente", "");
+                return;
+            }
+
+            int attempt = 0;
+            while (!token.IsCancellationRequested)
+            {
+                attempt++;
+                try
+                {
+                    await RunSingleConnectionAsync(ffmpegPath, host, mediaPort, controlPort, token);
+                    attempt = 0;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (OperationCanceledException)
+                {
+                    Log($"Tempo esgotado ao conectar em {host}:{mediaPort} (tentativa {attempt}).");
+                    EmitState(true, false, $"Sem resposta de {host}:{mediaPort} — tentando ({attempt})...", "");
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested)
+                {
+                    Log($"Não foi possível conectar em {host}:{mediaPort} ({ex.Message})");
+                    EmitState(true, false, $"Sem resposta de {host}:{mediaPort} — tentando ({attempt})...", "");
+                }
+                finally
+                {
+                    _audio.Stop();
+                    _input.ReleaseAll();
+                    IsConnected = false;
+                    _activeWriter = null;
+                    lock (_ctrlWriteLock) _controlWriter = null;
+                }
+
+                if (token.IsCancellationRequested) break;
+
+                int backoffMs = attempt switch { 1 => 500, 2 => 1000, _ => 2000 };
+                try { await Task.Delay(backoffMs, token); } catch { break; }
+            }
         }
-
-        int attempt = 0;
-        while (!token.IsCancellationRequested)
+        finally
         {
-            attempt++;
-            try
+            if (ReferenceEquals(_sessionCts, myCts))
             {
-                await RunSingleConnectionAsync(ffmpegPath, host, mediaPort, controlPort, token);
-                attempt = 0;
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (Exception ex) when (!token.IsCancellationRequested)
-            {
-                Log($"Conexão perdida: {ex.Message}");
-            }
-            finally
-            {
-                _audio.Stop();
-                _input.ReleaseAll();
+                _sessionCts = null;
                 IsConnected = false;
-                _activeWriter = null;
-                lock (_ctrlWriteLock) _controlWriter = null;
+                EmitState(false, false, "Desconectado", "");
             }
-
-            if (token.IsCancellationRequested) break;
-
-            int backoffMs = attempt switch { 1 => 500, 2 => 1000, _ => 2000 };
-            EmitState(true, false, $"Reconectando em {host}...", "");
-            try { await Task.Delay(backoffMs, token); } catch { break; }
         }
     }
 
     private async Task RunSingleConnectionAsync(string ffmpegPath, string host, int mediaPort, int controlPort, CancellationToken token)
     {
         using var connCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        _activeAttemptCts = connCts;
         var connToken = connCts.Token;
 
-        using var mediaTcp = new TcpClient { NoDelay = true };
-        using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(connToken))
-        {
-            connectCts.CancelAfter(2500);
-            await mediaTcp.ConnectAsync(host, mediaPort, connectCts.Token);
-        }
-
-        mediaTcp.SendBufferSize = SendBufferForMode(_settings.LatencyMode);
-        var mediaStream = mediaTcp.GetStream();
-        var writer = new LumaFrameWriter(mediaStream);
-        _activeWriter = writer;
-        IsConnected = true;
-
-        Log($"Conectado a {host}:{mediaPort} ({_activeTransport})");
-        EmitCurrentConnectedState();
-
-        // Tarefa paralela do canal de controle (:9001)
-        var ctrlTask = Task.Run(() => RunControlLoopAsync(host, controlPort, connCts), connToken);
-
-        // Heartbeat contínuo (evita timeout de 6s em telas totalmente estáticas)
-        var hbTask = Task.Run(async () =>
-        {
-            var startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-            try
-            {
-                while (!connToken.IsCancellationRequested)
-                {
-                    await Task.Delay(1000, connToken);
-                    var ptsUs = (System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1_000_000L / System.Diagnostics.Stopwatch.Frequency;
-                    writer.WriteHeartbeat(ptsUs);
-                }
-            }
-            catch
-            {
-                try { connCts.Cancel(); } catch { }
-            }
-        }, connToken);
-
-        // Áudio WASAPI opcional
-        UpdateAudioState();
-
-        // Loop do FFmpeg (suporta reinício limpo em trocas ao vivo sem derrubar o socket!)
         try
         {
-            do
+            using var mediaTcp = new TcpClient { NoDelay = true };
+            using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(connToken))
             {
-                _restartRequested = false;
-                var mon = _activeMonitor ?? MonitorEnumerator.GetMonitors().FirstOrDefault();
-                if (mon == null) throw new InvalidOperationException("Nenhum monitor disponível.");
+                connectCts.CancelAfter(4000);
+                try
+                {
+                    await mediaTcp.ConnectAsync(host, mediaPort, connectCts.Token);
+                }
+                catch (OperationCanceledException) when (!connToken.IsCancellationRequested)
+                {
+                    throw new TimeoutException("Tempo limite de 4s excedido (verifique IP, Wi-Fi/rede convidada ou cabo USB-C).");
+                }
+            }
 
-                mediaTcp.SendBufferSize = SendBufferForMode(_settings.LatencyMode);
-                var preset = _settings.CurrentPreset;
-                var spec = new FfmpegStreamSpec(
-                    Monitor: mon,
-                    Fps: _settings.Fps,
-                    Bitrate: preset.Bitrate,
-                    LatencyMode: _settings.LatencyMode,
-                    ScalePercent: preset.ScalePercent,
-                    Codec: _settings.Codec,
-                    CaptureMode: _settings.CaptureMode,
-                    EncoderChoice: _settings.EncoderChoice);
+            mediaTcp.SendBufferSize = SendBufferForMode(_settings.LatencyMode);
+            var mediaStream = mediaTcp.GetStream();
+            var writer = new LumaFrameWriter(mediaStream);
+            _activeWriter = writer;
+            IsConnected = true;
 
-                EmitCurrentConnectedState();
-                var outcome = await _ffmpeg.RunOnceAsync(
-                    ffmpegPath,
-                    spec,
-                    writer,
-                    () => _restartRequested,
-                    Log,
-                    connToken);
+            Log($"Conectado a {host}:{mediaPort} ({_activeTransport})");
+            EmitCurrentConnectedState();
 
-                if (outcome == FfmpegRunOutcome.Stopped || outcome == FfmpegRunOutcome.Failed)
-                    break;
+            // Tarefa paralela do canal de controle (:9001)
+            var ctrlTask = Task.Run(() => RunControlLoopAsync(host, controlPort, connCts), connToken);
 
-            } while (!connToken.IsCancellationRequested);
+            // Heartbeat contínuo (evita timeout de 12s em telas totalmente estáticas)
+            var hbTask = Task.Run(async () =>
+            {
+                var startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    while (!connToken.IsCancellationRequested)
+                    {
+                        await Task.Delay(1000, connToken);
+                        var ptsUs = (System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1_000_000L / System.Diagnostics.Stopwatch.Frequency;
+                        writer.WriteHeartbeat(ptsUs);
+                    }
+                }
+                catch
+                {
+                    try { connCts.Cancel(); } catch { }
+                }
+            }, connToken);
+
+            // Áudio WASAPI opcional
+            UpdateAudioState();
+
+            // Loop do FFmpeg (suporta reinício limpo em trocas ao vivo sem derrubar o socket!)
+            try
+            {
+                do
+                {
+                    _restartRequested = false;
+                    var mon = _activeMonitor ?? MonitorEnumerator.GetMonitors().FirstOrDefault();
+                    if (mon == null) throw new InvalidOperationException("Nenhum monitor disponível.");
+
+                    mediaTcp.SendBufferSize = SendBufferForMode(_settings.LatencyMode);
+                    var preset = _settings.CurrentPreset;
+                    var spec = new FfmpegStreamSpec(
+                        Monitor: mon,
+                        Fps: _settings.Fps,
+                        Bitrate: preset.Bitrate,
+                        LatencyMode: _settings.LatencyMode,
+                        ScalePercent: preset.ScalePercent,
+                        Codec: _settings.Codec,
+                        CaptureMode: _settings.CaptureMode,
+                        EncoderChoice: _settings.EncoderChoice);
+
+                    EmitCurrentConnectedState();
+                    var outcome = await _ffmpeg.RunOnceAsync(
+                        ffmpegPath,
+                        spec,
+                        writer,
+                        () => _restartRequested,
+                        Log,
+                        connToken);
+
+                    if (outcome == FfmpegRunOutcome.Stopped || outcome == FfmpegRunOutcome.Failed)
+                        break;
+
+                } while (!connToken.IsCancellationRequested);
+            }
+            finally
+            {
+                try { connCts.Cancel(); } catch { }
+                try { await Task.WhenAny(ctrlTask, Task.Delay(300)); } catch { }
+                try { await Task.WhenAny(hbTask, Task.Delay(200)); } catch { }
+            }
         }
         finally
         {
-            try { connCts.Cancel(); } catch { }
-            try { await Task.WhenAny(ctrlTask, Task.Delay(300)); } catch { }
-            try { await Task.WhenAny(hbTask, Task.Delay(200)); } catch { }
+            if (ReferenceEquals(_activeAttemptCts, connCts)) _activeAttemptCts = null;
         }
     }
 

@@ -27,11 +27,12 @@ class LumaStreamServer(
     private val audioPlayer: LowLatencyAudioPlayer,
     private val onClientConnected: (host: String, transport: String) -> Unit,
     private val onClientDisconnected: (reason: String) -> Unit,
-    private val onKeyframeNeeded: () -> Unit
+    private val onKeyframeNeeded: () -> Unit,
+    private val onBindError: (String) -> Unit = {}
 ) {
     companion object {
         const val TAG = "LumaStreamServer"
-        private const val SO_TIMEOUT_MS = 6_000
+        private const val SO_TIMEOUT_MS = 12_000
     }
 
     @Volatile private var running = false
@@ -78,10 +79,26 @@ class LumaStreamServer(
         running = true
 
         try {
-            val server = ServerSocket().apply {
-                reuseAddress = true
-                receiveBufferSize = receiveBufferForMode(latencyMode)
-                bind(InetSocketAddress(port))
+            var server: ServerSocket? = null
+            var lastBindErr: Exception? = null
+            for (attempt in 1..3) {
+                try {
+                    server = ServerSocket().apply {
+                        reuseAddress = true
+                        receiveBufferSize = receiveBufferForMode(latencyMode)
+                        bind(InetSocketAddress(port))
+                    }
+                    break
+                } catch (be: java.net.BindException) {
+                    lastBindErr = be
+                    if (attempt < 3) kotlinx.coroutines.delay(250)
+                }
+            }
+            if (server == null) {
+                val msg = "Porta TCP :$port ocupada (${lastBindErr?.message ?: "BindException"})"
+                Log.e(TAG, msg)
+                onBindError(msg)
+                return@withContext
             }
             serverSocket = server
             Log.i(TAG, "LumaStreamServer ouvindo em TCP :$port")
@@ -116,6 +133,7 @@ class LumaStreamServer(
         } catch (e: Exception) {
             if (running) {
                 Log.e(TAG, "Erro no LumaStreamServer: ${e.message}", e)
+                onBindError("Erro TCP :$port: ${e.message}")
                 onClientDisconnected("Erro de rede: ${e.message}")
             }
         } finally {

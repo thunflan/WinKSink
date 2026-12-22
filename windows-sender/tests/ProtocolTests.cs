@@ -120,6 +120,31 @@ public class ProtocolTests
         Assert.Equal(42L, BinaryPrimitives.ReadInt64BigEndian(bytes.AsSpan(hbOffset + 8, 8)));
     }
 
+    [Theory]
+    [InlineData("192.168.0.105:9000", 9000, true, "192.168.0.105", 9000)]
+    [InlineData("192.168.0.105:9123", 9000, true, "192.168.0.105", 9123)]
+    [InlineData("192.168.0.105", 9000, true, "192.168.0.105", 9000)]
+    [InlineData("  tcp://10.0.0.5:9000  ", 9000, true, "10.0.0.5", 9000)]
+    [InlineData("http://192.168.42.129:9000/", 9000, true, "192.168.42.129", 9000)]
+    [InlineData("", 9000, false, "", 9000)]
+    [InlineData("   ", 9000, false, "", 9000)]
+    [InlineData("192.168.0.105:99999", 9000, false, "", 9000)]
+    public void HostPortParser_ParsesManualAddresses(
+        string input,
+        int defaultPort,
+        bool expectedOk,
+        string expectedHost,
+        int expectedPort)
+    {
+        var ok = HostPortParser.TryParse(input, defaultPort, out var host, out var port);
+        Assert.Equal(expectedOk, ok);
+        if (expectedOk)
+        {
+            Assert.Equal(expectedHost, host);
+            Assert.Equal(expectedPort, port);
+        }
+    }
+
     private static byte[] ConcatWithStartCodes(params byte[][] nals)
     {
         using var ms = new MemoryStream();

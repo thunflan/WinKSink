@@ -184,6 +184,7 @@ public sealed class MainWindow : Window
         Closing += OnWindowClosing;
         Closed += (_, _) => Cleanup();
 
+        _discovery.SetHintIp(_settings.LastIp);
         _discovery.Start();
         AppendLog("[LumaDesk] Pronto • modo 100% Zero-ADM ativo.");
     }
@@ -283,19 +284,36 @@ public sealed class MainWindow : Window
         tabletTop.Children.Add(tabletActions);
         tabletStack.Children.Add(tabletTop);
 
-        _ipBox.Width = 220;
+        _ipBox.Width = 240;
         _ipBox.Text = _settings.LastIp;
         _ipBox.Margin = new Thickness(0, 0, 8, 0);
+        _ipBox.TextChanged += (_, _) =>
+        {
+            if (!_coordinator.IsActive && _selectedTablet == null)
+            {
+                UpdateTabletCardUI();
+            }
+        };
+        _ipBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                ApplyManualIpAndConnect();
+                e.Handled = true;
+            }
+        };
         var applyIpBtn = ObsidianTheme.CreateRoundedButton(
-            "Usar IP",
+            "Conectar",
             ObsidianTheme.AccentSoft,
             ObsidianTheme.Accent,
             cornerRadius: 8,
-            padding: new Thickness(12, 6, 12, 6),
+            padding: new Thickness(14, 6, 14, 6),
             fontSize: 12);
-        applyIpBtn.Click += (_, _) => ApplyManualIp();
+        applyIpBtn.Click += (_, _) => ApplyManualIpAndConnect();
         _manualIpPanel.Children.Add(_ipBox);
         _manualIpPanel.Children.Add(applyIpBtn);
+        _manualIpExpanded = true;
+        _manualIpPanel.Visibility = Visibility.Visible;
         tabletStack.Children.Add(_manualIpPanel);
 
         stack.Children.Add(WrapMargin(ObsidianTheme.CreateCard(tabletStack), 0, 0, 0, 10));
@@ -425,7 +443,7 @@ public sealed class MainWindow : Window
             if (_discovery.TrySetupAdbForward(_settings.Port, _settings.Port + 1, out var detail))
             {
                 AppendLog($"[ADB] {detail}");
-                SetManualEndpoint("127.0.0.1", TabletTransportKind.UsbAdb, "Tablet (USB ADB)");
+                SetManualEndpoint("127.0.0.1", _settings.Port, TabletTransportKind.UsbAdb, "Tablet (USB ADB)");
             }
             else
             {
@@ -597,25 +615,33 @@ public sealed class MainWindow : Window
         _discovered = devices;
         if (devices.Count > 0)
         {
-            // Se o usuário já está usando manual e não achou melhor, mantém; se achou USB-C prioriza
             var best = devices[0];
             if (_selectedTablet == null || _selectedTablet.Transport != TabletTransportKind.Manual ||
                 best.Transport is TabletTransportKind.UsbTethering or TabletTransportKind.UsbAdb)
             {
                 _selectedTablet = best;
                 _ipBox.Text = best.Ip;
+                _discovery.SetHintIp(best.Ip);
+                _manualIpExpanded = false;
+                _manualIpPanel.Visibility = Visibility.Collapsed;
             }
         }
         else if (_selectedTablet?.Transport != TabletTransportKind.Manual)
         {
             _selectedTablet = null;
+            if (!_manualIpExpanded && !_coordinator.IsActive)
+            {
+                _manualIpExpanded = true;
+                _manualIpPanel.Visibility = Visibility.Visible;
+            }
         }
 
         UpdateTabletCardUI();
 
-        if (_settings.AutoConnect && !_userManuallyDisconnected && !_coordinator.IsActive && _selectedTablet != null)
+        if (_settings.AutoConnect && !_userManuallyDisconnected && !_coordinator.IsActive && _selectedTablet != null &&
+            _selectedTablet.Transport != TabletTransportKind.Manual)
         {
-            StartSelectedSession(autoTriggered: true);
+            StartSelectedSession();
         }
     }
 
@@ -643,32 +669,41 @@ public sealed class MainWindow : Window
         else
         {
             _tabletTitle.Text = "Aguardando tablet...";
-            _tabletSubtitle.Text = "Conecte o cabo USB-C (Ancoragem USB) ou abra o LumaDesk no Wi-Fi";
+            _tabletSubtitle.Text = "Mesma rede Wi-Fi ou cabo USB-C (Ancoragem USB) — ou digite o IP abaixo";
             _transportBadge.Visibility = Visibility.Collapsed;
 
             if (!_coordinator.IsActive)
             {
-                _heroBtn.Content = string.IsNullOrWhiteSpace(_settings.LastIp) ? "Procurando tablet..." : $"Conectar em {_settings.LastIp}";
-                _heroBtn.IsEnabled = !string.IsNullOrWhiteSpace(_settings.LastIp);
-                _heroBtn.Background = ObsidianTheme.BgElevated;
-                _heroBtn.Foreground = ObsidianTheme.TextSecondary;
+                var typed = _ipBox.Text.Trim();
+                bool hasTyped = LumaDesk.Protocol.HostPortParser.TryParse(typed, _settings.Port, out var parsedHost, out _);
+                _heroBtn.Content = hasTyped ? $"Conectar em {parsedHost}" : "Procurando tablet...";
+                _heroBtn.IsEnabled = hasTyped;
+                _heroBtn.Background = hasTyped ? ObsidianTheme.AccentHero : ObsidianTheme.BgElevated;
+                _heroBtn.Foreground = hasTyped ? ObsidianTheme.BgCanvas : ObsidianTheme.TextSecondary;
             }
         }
     }
 
-    private void ApplyManualIp()
+    private void ApplyManualIpAndConnect()
     {
-        var ip = _ipBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(ip)) return;
-        SetManualEndpoint(ip, TabletTransportKind.Manual, "Tablet (IP manual)");
-        _manualIpExpanded = false;
-        _manualIpPanel.Visibility = Visibility.Collapsed;
+        var raw = _ipBox.Text.Trim();
+        if (!LumaDesk.Protocol.HostPortParser.TryParse(raw, LumaDesk.Protocol.LumaFrameProtocol.DefaultMediaPort, out var host, out var port))
+        {
+            _telemetryText.Text = "IP inválido. Ex.: 192.168.0.105";
+            _telemetryText.Foreground = ObsidianTheme.Warning;
+            return;
+        }
+        _settings.Port = port;
+        _discovery.SetHintIp(host);
+        SetManualEndpoint(host, port, TabletTransportKind.Manual, "Tablet (IP manual)");
+        StartSelectedSession();
     }
 
-    private void SetManualEndpoint(string ip, TabletTransportKind kind, string name)
+    private void SetManualEndpoint(string ip, int mediaPort, TabletTransportKind kind, string name)
     {
-        _selectedTablet = new TabletEndpoint(name, ip, _settings.Port, _settings.Port + 1, "—", true, kind);
+        _selectedTablet = new TabletEndpoint(name, ip, mediaPort, mediaPort + 1, "—", true, kind);
         _settings.LastIp = ip;
+        _settings.Port = mediaPort;
         _settings.Save();
         _userManuallyDisconnected = false;
         UpdateTabletCardUI();
@@ -683,14 +718,19 @@ public sealed class MainWindow : Window
         }
 
         _userManuallyDisconnected = false;
-        if (_selectedTablet == null && !string.IsNullOrWhiteSpace(_settings.LastIp))
+        if (_selectedTablet == null || _manualIpPanel.Visibility == Visibility.Visible)
         {
-            SetManualEndpoint(_settings.LastIp, TabletTransportKind.Manual, "Último tablet");
+            var raw = _ipBox.Text.Trim();
+            if (LumaDesk.Protocol.HostPortParser.TryParse(raw, LumaDesk.Protocol.LumaFrameProtocol.DefaultMediaPort, out var host, out var port))
+            {
+                _discovery.SetHintIp(host);
+                SetManualEndpoint(host, port, TabletTransportKind.Manual, "Tablet (IP manual)");
+            }
         }
-        StartSelectedSession(autoTriggered: false);
+        StartSelectedSession();
     }
 
-    private void StartSelectedSession(bool autoTriggered)
+    private void StartSelectedSession()
     {
         if (_selectedTablet == null) return;
         if (_monitorCombo.SelectedItem is not MonitorTarget monitor)
@@ -701,14 +741,9 @@ public sealed class MainWindow : Window
         }
 
         _settings.LastIp = _selectedTablet.Ip;
+        _settings.Port = _selectedTablet.MediaPort;
         _settings.Save();
         _coordinator.StartSession(monitor, _selectedTablet.Ip, _selectedTablet.MediaPort, _selectedTablet.TransportLabel);
-
-        if (_settings.MinimizeToTray && !autoTriggered)
-        {
-            Hide();
-            _tray.ShowBalloon("LumaDesk", $"Conectando em {_selectedTablet.DeviceName} ({_selectedTablet.TransportLabel})");
-        }
     }
 
     private void DisconnectManually()
@@ -737,6 +772,9 @@ public sealed class MainWindow : Window
         }
 
         _telemetryText.Text = string.IsNullOrEmpty(snap.TelemetryText) ? snap.StatusText : snap.TelemetryText;
+        _telemetryText.Foreground = snap.IsConnected
+            ? ObsidianTheme.Success
+            : (snap.IsActive ? ObsidianTheme.Warning : ObsidianTheme.TextSecondary);
         _tray.UpdateState(snap.StatusText, snap.IsConnected, snap.AudioEnabled);
 
         if (snap.IsConnected && _settings.MinimizeToTray && IsVisible)

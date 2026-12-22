@@ -97,6 +97,7 @@ object LumaSessionController {
     private var controlServer: ControlChannelServer? = null
     private var discoveryResponder: DiscoveryResponder? = null
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     private var streamJob: Job? = null
     private var controlJob: Job? = null
@@ -139,6 +140,7 @@ object LumaSessionController {
         scope = s
 
         acquireLowLatencyWifiLock(ctx)
+        acquireMulticastLock(ctx)
         val eps = NetworkAddresses.listEndpoints()
         _state.update {
             it.copy(
@@ -183,13 +185,19 @@ object LumaSessionController {
                     LumaSessionService.updateNotification(ctx, "Aguardando Windows...")
                 }
             },
-            onKeyframeNeeded = { ctrl.sendIdrRequest() }
+            onKeyframeNeeded = { ctrl.sendIdrRequest() },
+            onBindError = { err ->
+                _state.update { it.copy(statusMessage = err) }
+            }
         ).also { it.setLatencyMode(_state.value.latencyMode) }
         streamServer = stream
         streamJob = s.launch { stream.start() }
 
         val disc = DiscoveryResponder(
-            screenSizeProvider = { readScreenSize(ctx) }
+            screenSizeProvider = { readScreenSize(ctx) },
+            onBindError = { err ->
+                _state.update { it.copy(statusMessage = err) }
+            }
         )
         discoveryResponder = disc
         discoveryJob = s.launch { disc.start() }
@@ -221,6 +229,7 @@ object LumaSessionController {
         scope?.cancel()
         scope = null
 
+        releaseMulticastLock()
         releaseLowLatencyWifiLock()
         metrics.reset()
         _state.update {
@@ -369,6 +378,23 @@ object LumaSessionController {
         } catch (_: Exception) {}
         lowLatencyWifiLock = null
     }
+    private fun acquireMulticastLock(ctx: Context) {
+        try {
+            val wifiManager = ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            if (multicastLock?.isHeld == true) return
+            multicastLock = wifiManager.createMulticastLock("LumaDesk:Discovery").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        } catch (_: Exception) {}
+        multicastLock = null
+    }
 }
 
 class LumaSessionService : Service() {
@@ -378,20 +404,20 @@ class LumaSessionService : Service() {
         const val ACTION_START = "com.lumadesk.START"
         const val ACTION_STOP = "com.lumadesk.STOP"
 
+        @Volatile private var explicitStopRequested = false
+
         fun start(context: Context) {
+            explicitStopRequested = false
+            // Abre imediatamente as portas :9000/:9001/:9002 sem depender do timing do Service
+            LumaSessionController.startListening(context)
             val intent = Intent(context, LumaSessionService::class.java).setAction(ACTION_START)
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (_: Exception) {
-                LumaSessionController.startListening(context)
-            }
+                context.startService(intent)
+            } catch (_: Exception) {}
         }
 
         fun stop(context: Context) {
+            explicitStopRequested = true
             LumaSessionController.stopListening()
             try {
                 context.stopService(Intent(context, LumaSessionService::class.java))
@@ -452,6 +478,7 @@ class LumaSessionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            explicitStopRequested = true
             LumaSessionController.stopListening()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -459,7 +486,16 @@ class LumaSessionService : Service() {
         }
 
         try {
-            startForeground(NOTIFICATION_ID, buildNotification(this, "Aguardando Windows..."))
+            val notification = buildNotification(this, "Aguardando Windows...")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
         } catch (_: Exception) {}
 
         LumaSessionController.startListening(this)
@@ -467,7 +503,9 @@ class LumaSessionService : Service() {
     }
 
     override fun onDestroy() {
-        LumaSessionController.stopListening()
+        if (explicitStopRequested) {
+            LumaSessionController.stopListening()
+        }
         super.onDestroy()
     }
 }

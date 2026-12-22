@@ -35,9 +35,11 @@ public sealed record TabletEndpoint(
 
 /// <summary>
 /// Descoberta automática 100% Zero-ADM (sem abrir portas servidoras no Windows):
-/// 1) Envia sondas UDP de uma porta efêmera direto para o gateway/DHCP do USB Tethering e broadcast da LAN.
-/// 2) Verifica silenciosamente se há dispositivo ADB online e aplica adb forward.
-/// 3) Ordena automaticamente: USB Tethering > USB ADB > Wi-Fi.
+/// 1) Cria um UdpClient por interface IPv4 ativa (evita que broadcast saia em adaptador Hyper-V/WSL/VPN).
+/// 2) Envia sondas para gateway/DHCP do USB Tethering, broadcast dirigido, 255.255.255.255 e LastIp.
+/// 3) Se ainda não achou, faz varredura UDP unicast rápida no /24 privado (bypassa filtro de broadcast de roteadores Wi-Fi).
+/// 4) Verifica silenciosamente se há dispositivo ADB online e aplica adb forward.
+/// 5) Ordena automaticamente: USB Tethering > USB ADB > Wi-Fi.
 /// </summary>
 public sealed class TabletDiscoveryService : IDisposable
 {
@@ -45,8 +47,16 @@ public sealed class TabletDiscoveryService : IDisposable
     private Task? _loopTask;
     private long _lastAdbCheckTicks;
     private bool _adbForwarded;
+    private volatile string _hintIp = "";
+    private int _cycleCount;
+    private bool _hadDeviceLastCycle;
 
     public event Action<List<TabletEndpoint>>? DevicesUpdated;
+
+    public void SetHintIp(string? ip)
+    {
+        _hintIp = (ip ?? "").Trim();
+    }
 
     public void Start()
     {
@@ -96,6 +106,7 @@ public sealed class TabletDiscoveryService : IDisposable
             try
             {
                 var found = await ProbeOnceAsync(token);
+                _hadDeviceLastCycle = found.Count > 0;
                 DevicesUpdated?.Invoke(found);
             }
             catch { }
@@ -106,9 +117,23 @@ public sealed class TabletDiscoveryService : IDisposable
 
     public async Task<List<TabletEndpoint>> ProbeOnceAsync(CancellationToken token)
     {
-        var results = new List<TabletEndpoint>();
+        _cycleCount++;
+        bool doUnicastSweep = !_hadDeviceLastCycle || (_cycleCount % 2 == 1);
+
         var probeBytes = Encoding.UTF8.GetBytes(LumaFrameProtocol.DiscoverRequest);
-        var targets = new Dictionary<IPAddress, TabletTransportKind>();
+        var clients = new List<(UdpClient Client, TabletTransportKind Kind)>();
+        var targetKinds = new Dictionary<IPAddress, TabletTransportKind>();
+        var results = new List<TabletEndpoint>();
+        var seenIps = new HashSet<string>();
+
+        IPAddress? hintAddress = null;
+        if (HostPortParser.TryParse(_hintIp, LumaFrameProtocol.DefaultMediaPort, out var hintHost, out _) &&
+            IPAddress.TryParse(hintHost, out var parsedHint) &&
+            parsedHint.AddressFamily == AddressFamily.InterNetwork &&
+            !IPAddress.IsLoopback(parsedHint))
+        {
+            hintAddress = parsedHint;
+        }
 
         try
         {
@@ -121,44 +146,86 @@ public sealed class TabletDiscoveryService : IDisposable
                 bool isUsb = IsUsbTetherInterface(nif);
                 var kind = isUsb ? TabletTransportKind.UsbTethering : TabletTransportKind.WifiLan;
 
-                if (isUsb)
-                {
-                    foreach (var gw in ipProps.GatewayAddresses)
-                    {
-                        if (gw.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(gw.Address))
-                            targets[gw.Address] = TabletTransportKind.UsbTethering;
-                    }
-                    foreach (var dhcp in ipProps.DhcpServerAddresses)
-                    {
-                        if (dhcp.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(dhcp))
-                            targets[dhcp] = TabletTransportKind.UsbTethering;
-                    }
-                }
-
                 foreach (var uni in ipProps.UnicastAddresses)
                 {
-                    if (uni.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                    var bcast = ComputeBroadcast(uni.Address, uni.IPv4Mask);
-                    if (bcast != null && !targets.ContainsKey(bcast))
+                    if (uni.Address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(uni.Address))
+                        continue;
+
+                    UdpClient udp;
+                    try
                     {
-                        targets[bcast] = kind;
+                        udp = new UdpClient(new IPEndPoint(uni.Address, 0)) { EnableBroadcast = true };
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    clients.Add((udp, kind));
+
+                    var targets = new List<IPAddress>();
+                    if (isUsb)
+                    {
+                        foreach (var gw in ipProps.GatewayAddresses)
+                        {
+                            if (gw.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(gw.Address))
+                            {
+                                targets.Add(gw.Address);
+                                targetKinds[gw.Address] = TabletTransportKind.UsbTethering;
+                            }
+                        }
+                        foreach (var dhcp in ipProps.DhcpServerAddresses)
+                        {
+                            if (dhcp.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(dhcp))
+                            {
+                                targets.Add(dhcp);
+                                targetKinds[dhcp] = TabletTransportKind.UsbTethering;
+                            }
+                        }
+                    }
+
+                    var bcast = ComputeBroadcast(uni.Address, uni.IPv4Mask);
+                    if (bcast != null)
+                    {
+                        targets.Add(bcast);
+                        targetKinds.TryAdd(bcast, kind);
+                    }
+                    targets.Add(IPAddress.Broadcast);
+                    if (hintAddress != null) targets.Add(hintAddress);
+
+                    foreach (var target in targets.Distinct())
+                    {
+                        try
+                        {
+                            await udp.SendAsync(probeBytes, probeBytes.Length, new IPEndPoint(target, LumaFrameProtocol.DefaultDiscoveryPort));
+                        }
+                        catch { }
+                    }
+
+                    // Varredura rápida unicast no /24 privado para atravessar roteadores Wi-Fi que filtram broadcast
+                    if (doUnicastSweep && IsPrivateIpv4(uni.Address))
+                    {
+                        var ipBytes = uni.Address.GetAddressBytes();
+                        byte selfLast = ipBytes[3];
+                        _ = Task.Run(() =>
+                        {
+                            var dst = new byte[4] { ipBytes[0], ipBytes[1], ipBytes[2], 0 };
+                            for (int host = 1; host <= 254; host++)
+                            {
+                                if (token.IsCancellationRequested) break;
+                                if (host == selfLast) continue;
+                                dst[3] = (byte)host;
+                                try
+                                {
+                                    udp.Send(probeBytes, probeBytes.Length, new IPEndPoint(new IPAddress(dst), LumaFrameProtocol.DefaultDiscoveryPort));
+                                }
+                                catch { }
+                            }
+                        }, token);
                     }
                 }
             }
         }
         catch { }
-
-        targets.TryAdd(IPAddress.Broadcast, TabletTransportKind.WifiLan);
-
-        using var udp = new UdpClient(0) { EnableBroadcast = true };
-        foreach (var target in targets.Keys)
-        {
-            try
-            {
-                await udp.SendAsync(probeBytes, probeBytes.Length, new IPEndPoint(target, LumaFrameProtocol.DefaultDiscoveryPort));
-            }
-            catch { }
-        }
 
         // Checa ADB silenciosamente a cada 4 segundos sem travar a sonda UDP
         var now = Environment.TickCount64;
@@ -171,55 +238,71 @@ public sealed class TabletDiscoveryService : IDisposable
         {
             try
             {
-                await udp.SendAsync(probeBytes, probeBytes.Length, new IPEndPoint(IPAddress.Loopback, LumaFrameProtocol.DefaultDiscoveryPort));
+                var loopbackClient = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                clients.Add((loopbackClient, TabletTransportKind.UsbAdb));
+                await loopbackClient.SendAsync(probeBytes, probeBytes.Length, new IPEndPoint(IPAddress.Loopback, LumaFrameProtocol.DefaultDiscoveryPort));
             }
             catch { }
         }
 
-        var deadline = Environment.TickCount64 + 450;
-        var seenIps = new HashSet<string>();
-        while (Environment.TickCount64 < deadline && !token.IsCancellationRequested)
+        // Coleta respostas de todos os UdpClients por interface em paralelo por até 650 ms
+        using var listenCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        listenCts.CancelAfter(650);
+        var listenToken = listenCts.Token;
+        var resLock = new object();
+
+        var listeners = clients.Select(entry => Task.Run(async () =>
         {
-            var remain = (int)Math.Max(10, deadline - Environment.TickCount64);
-            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            waitCts.CancelAfter(remain);
-            try
+            while (!listenToken.IsCancellationRequested)
             {
-                var recv = await udp.ReceiveAsync(waitCts.Token);
-                var text = Encoding.UTF8.GetString(recv.Buffer).Trim();
-                if (!text.StartsWith(LumaFrameProtocol.DiscoverResponsePrefix + "|", StringComparison.Ordinal))
-                    continue;
+                try
+                {
+                    var recv = await entry.Client.ReceiveAsync(listenToken);
+                    var text = Encoding.UTF8.GetString(recv.Buffer).Trim();
+                    if (!text.StartsWith(LumaFrameProtocol.DiscoverResponsePrefix + "|", StringComparison.Ordinal))
+                        continue;
 
-                var parts = text.Split('|');
-                if (parts.Length < 6) continue;
-                var ip = recv.RemoteEndPoint.Address.ToString();
-                if (!seenIps.Add(ip)) continue;
+                    var parts = text.Split('|');
+                    if (parts.Length < 6) continue;
+                    var ip = recv.RemoteEndPoint.Address.ToString();
 
-                var kind = recv.RemoteEndPoint.Address.Equals(IPAddress.Loopback)
-                    ? TabletTransportKind.UsbAdb
-                    : ClassifyByReplyIp(ip, targets);
+                    var kind = recv.RemoteEndPoint.Address.Equals(IPAddress.Loopback)
+                        ? TabletTransportKind.UsbAdb
+                        : ClassifyByReplyIp(ip, entry.Kind, targetKinds);
 
-                int mediaPort = int.TryParse(parts[2], out var mp) ? mp : LumaFrameProtocol.DefaultMediaPort;
-                int ctrlPort = int.TryParse(parts[3], out var cp) ? cp : LumaFrameProtocol.DefaultControlPort;
-                bool hevcOk = parts[5] == "1";
+                    int mediaPort = int.TryParse(parts[2], out var mp) ? mp : LumaFrameProtocol.DefaultMediaPort;
+                    int ctrlPort = int.TryParse(parts[3], out var cp) ? cp : LumaFrameProtocol.DefaultControlPort;
+                    bool hevcOk = parts[5] == "1";
 
-                results.Add(new TabletEndpoint(
-                    DeviceName: parts[1],
-                    Ip: ip,
-                    MediaPort: mediaPort,
-                    ControlPort: ctrlPort,
-                    ScreenSize: parts[4],
-                    HevcSupported: hevcOk,
-                    Transport: kind));
+                    lock (resLock)
+                    {
+                        if (!seenIps.Add(ip)) continue;
+                        results.Add(new TabletEndpoint(
+                            DeviceName: parts[1],
+                            Ip: ip,
+                            MediaPort: mediaPort,
+                            ControlPort: ctrlPort,
+                            ScreenSize: parts[4],
+                            HevcSupported: hevcOk,
+                            Transport: kind));
+                    }
+                }
+                catch (OperationCanceledException) { break; }
+                catch { break; }
             }
-            catch (OperationCanceledException) { break; }
-            catch { }
+        }, listenToken)).ToArray();
+
+        try { await Task.WhenAll(listeners); } catch { }
+
+        foreach (var entry in clients)
+        {
+            try { entry.Client.Dispose(); } catch { }
         }
 
         // Fallback se ADB estiver encaminhado mas UDP não atravessar forward (ADB encaminha TCP!)
         if (_adbForwarded && results.All(r => r.Transport != TabletTransportKind.UsbAdb))
         {
-            if (await CanTcpConnectAsync("127.0.0.1", LumaFrameProtocol.DefaultMediaPort, 200))
+            if (await CanTcpConnectAsync("127.0.0.1", LumaFrameProtocol.DefaultMediaPort, 250))
             {
                 results.Add(new TabletEndpoint(
                     DeviceName: "Tablet (USB ADB)",
@@ -235,20 +318,33 @@ public sealed class TabletDiscoveryService : IDisposable
         return results.OrderBy(r => (int)r.Transport).ThenBy(r => r.DeviceName).ToList();
     }
 
-    private static bool IsUsbTetherInterface(NetworkInterface nif)
+    private static bool IsPrivateIpv4(IPAddress ip)
     {
-        var desc = $"{nif.Name} {nif.Description}".ToLowerInvariant();
-        if (desc.Contains("rndis") || desc.Contains("usbncm") || desc.Contains("usb ncm") ||
-            desc.Contains("usb ethernet") || desc.Contains("android"))
-            return true;
+        var b = ip.GetAddressBytes();
+        if (b.Length != 4) return false;
+        if (b[0] == 10) return true;
+        if (b[0] == 192 && b[1] == 168) return true;
+        if (b[0] == 172 && b[1] is >= 16 and <= 31) return true;
         return false;
     }
 
-    private static TabletTransportKind ClassifyByReplyIp(string ip, Dictionary<IPAddress, TabletTransportKind> targets)
+    private static bool IsUsbTetherInterface(NetworkInterface nif)
     {
+        var desc = $"{nif.Name} {nif.Description}".ToLowerInvariant();
+        return desc.Contains("rndis") || desc.Contains("usbncm") || desc.Contains("usb ncm") ||
+               desc.Contains("usb ethernet") || desc.Contains("android");
+    }
+
+    private static TabletTransportKind ClassifyByReplyIp(
+        string ip,
+        TabletTransportKind interfaceKind,
+        Dictionary<IPAddress, TabletTransportKind> targets)
+    {
+        if (interfaceKind == TabletTransportKind.UsbTethering) return TabletTransportKind.UsbTethering;
         if (IPAddress.TryParse(ip, out var parsed) && targets.TryGetValue(parsed, out var exact))
             return exact;
-        var prefix = ip[..(ip.LastIndexOf('.') + 1)];
+        var dot = ip.LastIndexOf('.');
+        var prefix = dot >= 0 ? ip[..(dot + 1)] : "";
         if (prefix.StartsWith("192.168.42.") || prefix.StartsWith("192.168.43.") ||
             targets.Any(kv => kv.Value == TabletTransportKind.UsbTethering && kv.Key.ToString().StartsWith(prefix)))
             return TabletTransportKind.UsbTethering;

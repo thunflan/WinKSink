@@ -1,7 +1,8 @@
 using System.Diagnostics;
-using System.Threading.Channels;
+using System.Runtime.InteropServices;
 using LumaDesk.Display;
 using LumaDesk.Protocol;
+using Microsoft.Win32.SafeHandles;
 
 namespace LumaDesk.Streaming;
 
@@ -26,16 +27,26 @@ public enum FfmpegRunOutcome
 /// <summary>
 /// Executa ffmpeg.exe com blindagem total:
 /// - Drena StandardError assincronamente em ring buffer (evita congelamento do pipe de 4KB do Windows).
-/// - Fallback automático em 3 níveis de captura (gfxcapture → ddagrab → gdigrab).
-/// - Fallback automático de encoder de hardware para software (libx264/libx265).
-/// - Divide saída Annex-B em Access Units completas e despacha imediatamente com FlushPending (2 ms idle).
+/// - Drena StandardOutput atomicamente via PeekNamedPipe (0 ms de atraso e sem cortar keyframes IDR).
+/// - Verifica se gfxcapture suporta hmonitor (FFmpeg 9+) e se ddagrab suporta dup_frames.
+/// - Fallback automático de captura (gfxcapture → ddagrab → gdigrab) e encoder (GPU → CPU).
 /// </summary>
 public sealed class FfmpegRunner
 {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool PeekNamedPipe(
+        SafeFileHandle hNamedPipe,
+        IntPtr lpBuffer,
+        uint nBufferSize,
+        IntPtr lpBytesRead,
+        out uint lpTotalBytesAvail,
+        IntPtr lpBytesLeftThisMessage);
+
     private readonly object _procLock = new();
     private Process? _activeProcess;
-    private bool _probedGfxCapture;
-    private bool _hasGfxCapture;
+    private bool _probedFilters;
+    private bool _hasGfxCaptureHmonitor;
+    private bool _ddagrabHasDupFrames;
     private readonly Dictionary<string, string> _bestHwEncoderCache = new();
     private readonly Queue<string> _stderrRing = new();
 
@@ -81,8 +92,8 @@ public sealed class FfmpegRunner
         var videoCodec = isHevc ? VideoCodec.Hevc : VideoCodec.Avc;
         var codecFlag = isHevc ? LumaFrameProtocol.FlagHevc : (byte)0;
 
-        EnsureProbedGfxCapture(ffmpegPath);
-        var captureTiers = BuildCaptureTiers(spec.CaptureMode, _hasGfxCapture);
+        EnsureProbedFilters(ffmpegPath);
+        var captureTiers = BuildCaptureTiers(spec.CaptureMode, _hasGfxCaptureHmonitor);
         var encoderCandidates = BuildEncoderCandidates(ffmpegPath, spec.EncoderChoice, isHevc);
 
         int outW = Math.Max(16, (int)(spec.Monitor.Width * (spec.ScalePercent / 100.0)) & ~1);
@@ -99,7 +110,7 @@ public sealed class FfmpegRunner
                 ActiveCaptureLabel = capture;
 
                 writer.WriteStreamConfig(isHevc ? "hevc" : "h264", outW, outH, spec.Fps);
-                var args = BuildArgs(spec, outW, outH, encoder, capture, isHevc);
+                var args = BuildArgs(spec, outW, outH, encoder, capture, isHevc, _ddagrabHasDupFrames);
                 log($"FFmpeg: {capture} + {encoder} • {outW}×{outH}@{spec.Fps} • {spec.Bitrate}");
 
                 lock (_stderrRing) _stderrRing.Clear();
@@ -147,35 +158,8 @@ public sealed class FfmpegRunner
                         catch { }
                     });
 
-                    var stdoutChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
-                    {
-                        FullMode = BoundedChannelFullMode.Wait,
-                        SingleReader = true,
-                        SingleWriter = true
-                    });
-
-                    var readerTask = Task.Run(async () =>
-                    {
-                        var stream = proc.StandardOutput.BaseStream;
-                        var readBuf = new byte[spec.LatencyMode == 0 ? 16 * 1024 : 32 * 1024];
-                        try
-                        {
-                            while (!token.IsCancellationRequested && !isRestartRequested())
-                            {
-                                int n = await stream.ReadAsync(readBuf, token);
-                                if (n <= 0) break;
-                                var copy = new byte[n];
-                                Buffer.BlockCopy(readBuf, 0, copy, 0, n);
-                                await stdoutChannel.Writer.WriteAsync(copy, token);
-                            }
-                        }
-                        catch { }
-                        finally
-                        {
-                            stdoutChannel.Writer.TryComplete();
-                        }
-                    }, token);
-
+                    var stream = proc.StandardOutput.BaseStream;
+                    var readBuf = new byte[64 * 1024];
                     var splitter = new AnnexBSplitter(videoCodec);
                     var aus = new List<AccessUnit>(8);
                     byte[]? lastConfig = null;
@@ -183,55 +167,40 @@ public sealed class FfmpegRunner
 
                     while (!token.IsCancellationRequested && !isRestartRequested())
                     {
-                        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        waitCts.CancelAfter(2); // FlushPending após 2ms de ociosidade para zero atraso
+                        int n = await stream.ReadAsync(readBuf, token);
+                        if (n <= 0) break;
 
-                        bool hasData = false;
-                        byte[]? chunk = null;
-                        try
+                        aus.Clear();
+                        splitter.Push(readBuf.AsSpan(0, n), aus);
+
+                        // Drena todos os bytes já disponíveis no pipe para não dividir keyframes IDR grandes
+                        if (stream is FileStream fs && !fs.SafeFileHandle.IsInvalid && !fs.SafeFileHandle.IsClosed)
                         {
-                            if (stdoutChannel.Reader.TryRead(out chunk))
+                            while (!token.IsCancellationRequested && !isRestartRequested() &&
+                                   PeekNamedPipe(fs.SafeFileHandle, IntPtr.Zero, 0, IntPtr.Zero, out uint avail, IntPtr.Zero) &&
+                                   avail > 0)
                             {
-                                hasData = true;
+                                int toRead = Math.Min(readBuf.Length, (int)avail);
+                                int extra = await stream.ReadAsync(readBuf.AsMemory(0, toRead), token);
+                                if (extra <= 0) break;
+                                splitter.Push(readBuf.AsSpan(0, extra), aus);
                             }
-                            else
-                            {
-                                hasData = await stdoutChannel.Reader.WaitToReadAsync(waitCts.Token);
-                                if (hasData) stdoutChannel.Reader.TryRead(out chunk);
-                                else break; // Canal concluído (FFmpeg encerrou)
-                            }
-                        }
-                        catch (OperationCanceledException) when (!token.IsCancellationRequested)
-                        {
-                            // Ociosidade de 2ms -> libera imediatamente quadro pendente
-                            aus.Clear();
-                            splitter.FlushPending(aus);
-                            EmitAccessUnits(aus, writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
-                            continue;
-                        }
-                        catch
-                        {
-                            break;
                         }
 
-                        if (chunk != null && chunk.Length > 0)
-                        {
-                            aus.Clear();
-                            splitter.Push(chunk, aus);
-                            EmitAccessUnits(aus, writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
-                        }
+                        // Sem mais bytes imediatos no pipe -> FFmpeg concluiu o pacote atual
+                        splitter.FlushPending(aus);
+                        EmitAccessUnits(aus, writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
                     }
 
                     // Flush final
-                    aus.Clear();
-                    splitter.FlushPending(aus);
                     if (!token.IsCancellationRequested && !isRestartRequested())
                     {
+                        aus.Clear();
+                        splitter.FlushPending(aus);
                         EmitAccessUnits(aus, writer, codecFlag, frameStartTicks, ref lastConfig, ref producedVideo);
                     }
 
                     KillActive();
-                    try { await Task.WhenAny(readerTask, Task.Delay(300)); } catch { }
                     try { await Task.WhenAny(stderrTask, Task.Delay(300)); } catch { }
                 }
                 catch (OperationCanceledException)
@@ -240,7 +209,6 @@ public sealed class FfmpegRunner
                 }
                 catch (IOException)
                 {
-                    // Erro de escrita no socket -> reconexão externa cuida disso
                     return FfmpegRunOutcome.Failed;
                 }
                 catch (Exception ex)
@@ -300,6 +268,12 @@ public sealed class FfmpegRunner
                     writer.WriteFrame(LumaFrameProtocol.TypeVideoConfig, codecFlag, au.Config, ptsUs);
                 }
             }
+            else if (au.IsKeyframe && lastConfig != null)
+            {
+                // Garante SPS/PPS/VPS antes de todo keyframe mesmo sem dump_extra
+                writer.WriteFrame(LumaFrameProtocol.TypeVideoConfig, codecFlag, lastConfig, ptsUs);
+            }
+
             if (au.Data.Length > 0)
             {
                 byte flags = codecFlag;
@@ -310,14 +284,14 @@ public sealed class FfmpegRunner
         }
     }
 
-    private static List<string> BuildCaptureTiers(int captureMode, bool hasGfxCapture)
+    private static List<string> BuildCaptureTiers(int captureMode, bool hasGfxCaptureHmonitor)
     {
         if (captureMode == 2) return ["gdigrab"];
         if (captureMode == 1)
         {
-            return hasGfxCapture ? ["gfxcapture", "ddagrab", "gdigrab"] : ["ddagrab", "gdigrab"];
+            return hasGfxCaptureHmonitor ? ["gfxcapture", "ddagrab", "gdigrab"] : ["ddagrab", "gdigrab"];
         }
-        return hasGfxCapture ? ["gfxcapture", "ddagrab", "gdigrab"] : ["ddagrab", "gdigrab"];
+        return hasGfxCaptureHmonitor ? ["gfxcapture", "ddagrab", "gdigrab"] : ["ddagrab", "gdigrab"];
     }
 
     private List<string> BuildEncoderCandidates(string ffmpegPath, int choice, bool isHevc)
@@ -361,40 +335,64 @@ public sealed class FfmpegRunner
                     CreateNoWindow = true
                 };
                 using var p = Process.Start(psi);
-                if (p != null && p.WaitForExit(3000) && p.ExitCode == 0) return candidate;
+                if (p == null) continue;
+                var outTask = p.StandardOutput.ReadToEndAsync();
+                var errTask = p.StandardError.ReadToEndAsync();
+                if (p.WaitForExit(1200) && p.ExitCode == 0)
+                {
+                    Task.WaitAll([outTask, errTask], 200);
+                    return candidate;
+                }
+                try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
             }
             catch { }
         }
         return isHevc ? "libx265" : "libx264";
     }
 
-    private void EnsureProbedGfxCapture(string ffmpegPath)
+    private void EnsureProbedFilters(string ffmpegPath)
     {
-        if (_probedGfxCapture) return;
-        _probedGfxCapture = true;
+        if (_probedFilters) return;
+        _probedFilters = true;
+
+        var gfxHelp = ReadFilterHelp(ffmpegPath, "gfxcapture");
+        _hasGfxCaptureHmonitor = gfxHelp.Contains("gfxcapture", StringComparison.OrdinalIgnoreCase) &&
+                                 gfxHelp.Contains("hmonitor", StringComparison.OrdinalIgnoreCase) &&
+                                 !gfxHelp.Contains("Unknown filter", StringComparison.OrdinalIgnoreCase);
+
+        var ddaHelp = ReadFilterHelp(ffmpegPath, "ddagrab");
+        _ddagrabHasDupFrames = ddaHelp.Contains("dup_frames", StringComparison.OrdinalIgnoreCase) &&
+                               !ddaHelp.Contains("Unknown filter", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ReadFilterHelp(string ffmpegPath, string filterName)
+    {
         try
         {
             var psi = new ProcessStartInfo
             {
                 FileName = ffmpegPath,
-                Arguments = "-hide_banner -h filter=gfxcapture",
+                Arguments = $"-hide_banner -h filter={filterName}",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
             using var p = Process.Start(psi);
-            if (p != null)
+            if (p == null) return "";
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(2000))
             {
-                var outText = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-                p.WaitForExit(3000);
-                _hasGfxCapture = outText.Contains("gfxcapture") &&
-                                 !outText.Contains("Unknown filter", StringComparison.OrdinalIgnoreCase);
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return "";
             }
+            Task.WaitAll([outTask, errTask], 300);
+            return outTask.Result + errTask.Result;
         }
         catch
         {
-            _hasGfxCapture = false;
+            return "";
         }
     }
 
@@ -404,7 +402,8 @@ public sealed class FfmpegRunner
         int outH,
         string encoder,
         string capture,
-        bool isHevc)
+        bool isHevc,
+        bool ddagrabHasDupFrames)
     {
         var mon = spec.Monitor;
         int srcW = Math.Max(16, mon.Width & ~1);
@@ -429,7 +428,8 @@ public sealed class FfmpegRunner
 
         var scaleFilter = spec.ScalePercent < 100 ? $"scale={outW}:{outH}," : "";
         var commonPrefix = "-hide_banner -loglevel warning -fflags nobuffer+flush_packets -flags low_delay -avioflags direct -probesize 32 -analyzeduration 0";
-        var commonOut = $"-bsf:v dump_extra=freq=keyframe -flush_packets 1 -max_delay 0 -f {fmt} pipe:1";
+        var commonOut = $"-flush_packets 1 -max_delay 0 -f {fmt} pipe:1";
+        var dupOpt = ddagrabHasDupFrames ? ":dup_frames=1" : "";
 
         return capture switch
         {
@@ -438,7 +438,7 @@ public sealed class FfmpegRunner
                 $"-vf hwdownload,format=bgra,format=yuv420p {encoderArgs} {commonOut}",
 
             "ddagrab" =>
-                $"{commonPrefix} -f lavfi -i ddagrab=output_idx={Math.Max(0, mon.DxgiOutputIndex)}:framerate={spec.Fps}:draw_mouse=1 " +
+                $"{commonPrefix} -f lavfi -i ddagrab=output_idx={Math.Max(0, mon.DxgiOutputIndex)}:framerate={spec.Fps}:draw_mouse=1{dupOpt} " +
                 $"-vf hwdownload,format=bgra,{scaleFilter}format=yuv420p {encoderArgs} {commonOut}",
 
             _ =>

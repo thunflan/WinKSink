@@ -148,12 +148,18 @@ fun StandbyScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = if (usbEndpoint != null) {
-                            "Cabo USB-C detectado • prioridade automática"
-                        } else {
-                            "Descoberta automática via USB-C ou Wi-Fi"
+                        text = when {
+                            state.statusMessage.contains("Erro", ignoreCase = true) ||
+                                state.statusMessage.contains("ocupada", ignoreCase = true) -> state.statusMessage
+                            usbEndpoint != null -> "Cabo USB-C detectado • prioridade automática"
+                            else -> "Descoberta automática via USB-C ou Wi-Fi"
                         },
-                        color = if (usbEndpoint != null) ObsidianColors.Accent else ObsidianColors.TextSecondary,
+                        color = when {
+                            state.statusMessage.contains("Erro", ignoreCase = true) ||
+                                state.statusMessage.contains("ocupada", ignoreCase = true) -> ObsidianColors.Danger
+                            usbEndpoint != null -> ObsidianColors.Accent
+                            else -> ObsidianColors.TextSecondary
+                        },
                         fontSize = 13.sp
                     )
 
@@ -293,13 +299,21 @@ private fun EndpointRow(endpoint: NetworkEndpoint, highlighted: Boolean) {
                 fontWeight = FontWeight.Medium
             )
         }
-        Text(
-            text = "${endpoint.ip}:${LumaFrameProtocol.DEFAULT_MEDIA_PORT}",
-            color = ObsidianColors.TextPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            fontFamily = FontFamily.Monospace
-        )
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = endpoint.ip,
+                color = ObsidianColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = "Porta ${LumaFrameProtocol.DEFAULT_MEDIA_PORT}",
+                color = ObsidianColors.TextMuted,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        }
     }
 }
 

@@ -17,7 +17,7 @@ public sealed class AppSettings
     public string LastIp { get; set; } = "";
     public int Port { get; set; } = 9000;
     public bool AutoConnect { get; set; } = true;
-    public bool MinimizeToTray { get; set; } = true;
+    public bool MinimizeToTray { get; set; } = false;
     public int QualityIndex { get; set; } = 2; // Alta (14M / 100%)
     public int Fps { get; set; } = 60;
     public int LatencyMode { get; set; } = 0; // 0=Zero, 1=Equilibrado, 2=Estável

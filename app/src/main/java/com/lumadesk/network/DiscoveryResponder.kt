@@ -16,7 +16,8 @@ import java.net.InetSocketAddress
  */
 class DiscoveryResponder(
     private val port: Int = LumaFrameProtocol.DEFAULT_DISCOVERY_PORT,
-    private val screenSizeProvider: () -> String
+    private val screenSizeProvider: () -> String,
+    private val onBindError: (String) -> Unit = {}
 ) {
     companion object {
         private const val TAG = "LumaDiscovery"
@@ -35,10 +36,26 @@ class DiscoveryResponder(
             .ifEmpty { "Android Tablet" }
 
         try {
-            val sock = DatagramSocket(null).apply {
-                reuseAddress = true
-                broadcast = true
-                bind(InetSocketAddress(port))
+            var sock: DatagramSocket? = null
+            var lastBindErr: Exception? = null
+            for (attempt in 1..3) {
+                try {
+                    sock = DatagramSocket(null).apply {
+                        reuseAddress = true
+                        broadcast = true
+                        bind(InetSocketAddress(port))
+                    }
+                    break
+                } catch (be: java.net.BindException) {
+                    lastBindErr = be
+                    if (attempt < 3) kotlinx.coroutines.delay(250)
+                }
+            }
+            if (sock == null) {
+                val msg = "Descoberta UDP :$port ocupada (${lastBindErr?.message ?: "BindException"})"
+                Log.w(TAG, msg)
+                onBindError(msg)
+                return@withContext
             }
             socket = sock
             Log.i(TAG, "DiscoveryResponder ativo em UDP :$port ($deviceName, hevc=$hevcSupported)")
@@ -63,7 +80,10 @@ class DiscoveryResponder(
                 }
             }
         } catch (e: Exception) {
-            if (running) Log.w(TAG, "DiscoveryResponder encerrado: ${e.message}")
+            if (running) {
+                Log.w(TAG, "DiscoveryResponder encerrado: ${e.message}")
+                onBindError("Erro UDP :$port: ${e.message}")
+            }
         } finally {
             stop()
         }

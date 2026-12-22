@@ -110,3 +110,42 @@ public sealed class LumaFrameWriter
         WriteFrame(LumaFrameProtocol.TypeHeartbeat, 0, ReadOnlySpan<byte>.Empty, ptsUs);
     }
 }
+
+/// <summary>
+/// Analisa endereços manuais como "192.168.0.105", "192.168.0.105:9000" ou "tcp://10.0.0.5:9000".
+/// </summary>
+public static class HostPortParser
+{
+    public static bool TryParse(string? input, int defaultPort, out string host, out int port)
+    {
+        host = "";
+        port = defaultPort;
+        if (string.IsNullOrWhiteSpace(input)) return false;
+
+        var raw = input.Trim();
+        if (raw.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase)) raw = raw[6..];
+        else if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) raw = raw[7..];
+        else if (raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) raw = raw[8..];
+
+        var slashIdx = raw.IndexOf('/');
+        if (slashIdx >= 0) raw = raw[..slashIdx];
+        raw = raw.Trim();
+        if (raw.Length == 0) return false;
+
+        var colonIdx = raw.LastIndexOf(':');
+        if (colonIdx > 0 && raw.IndexOf(':') == colonIdx)
+        {
+            var h = raw[..colonIdx].Trim();
+            var pStr = raw[(colonIdx + 1)..].Trim();
+            if (h.Length == 0 || !int.TryParse(pStr, out var parsedPort) || parsedPort is < 1 or > 65534)
+                return false;
+            host = h;
+            port = parsedPort;
+            return true;
+        }
+
+        host = raw;
+        port = defaultPort;
+        return true;
+    }
+}
