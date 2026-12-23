@@ -249,7 +249,8 @@ public sealed class StreamingCoordinator : IDisposable
             // Loop do FFmpeg / DXGI (suporta reinício limpo em trocas ao vivo sem derrubar o socket!)
             uint udpFrameId = 0;
             _udpVerified = false;
-            var localTcpIp = (mediaTcp.Client.LocalEndPoint as System.Net.IPEndPoint)?.Address;
+            var rawLocalIp = (mediaTcp.Client.LocalEndPoint as System.Net.IPEndPoint)?.Address;
+            var localTcpIp = rawLocalIp is { IsIPv4MappedToIPv6: true } ? rawLocalIp.MapToIPv4() : rawLocalIp;
             try
             {
                 do
@@ -335,13 +336,35 @@ public sealed class StreamingCoordinator : IDisposable
                     {
                         _activeEngineTag = "DXGI-HW";
                         EmitCurrentConnectedState();
+                        using var dxgiCts = CancellationTokenSource.CreateLinkedTokenSource(connToken);
+                        bool gotFirstFrame = false;
+                        var wdTask = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await Task.Delay(2500, dxgiCts.Token);
+                                if (!gotFirstFrame && !connToken.IsCancellationRequested)
+                                {
+                                    Log("[DXGI-HW] Watchdog: 0 quadros em 2,5s — alternando automaticamente para FFmpeg (GPU)!");
+                                    dxgiCts.Cancel();
+                                }
+                            }
+                            catch { }
+                        });
+
                         outcome = await _dxgiMf.RunOnceAsync(
                             spec,
                             writer,
                             () => _restartRequested,
                             Log,
-                            connToken,
-                            udpSink);
+                            dxgiCts.Token,
+                            udpSink,
+                            onFirstFrameEmitted: () => gotFirstFrame = true);
+
+                        if (!gotFirstFrame && dxgiCts.IsCancellationRequested && !connToken.IsCancellationRequested)
+                        {
+                            outcome = FfmpegRunOutcome.Failed;
+                        }
                         _activeEngineTag = _dxgiMf.ActiveEncoderLabel;
                     }
 

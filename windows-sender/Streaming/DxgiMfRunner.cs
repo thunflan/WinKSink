@@ -75,10 +75,11 @@ public sealed class DxgiMfRunner
         Func<bool> isRestartRequested,
         Action<string> log,
         CancellationToken token,
-        Action<byte[], byte, long>? udpVideoSink = null)
+        Action<byte[], byte, long>? udpVideoSink = null,
+        Action? onFirstFrameEmitted = null)
     {
         return Task.Factory.StartNew(
-            () => RunBlocking(spec, writer, isRestartRequested, log, token, udpVideoSink),
+            () => RunBlocking(spec, writer, isRestartRequested, log, token, udpVideoSink, onFirstFrameEmitted),
             token,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default);
@@ -90,7 +91,8 @@ public sealed class DxgiMfRunner
         Func<bool> isRestartRequested,
         Action<string> log,
         CancellationToken token,
-        Action<byte[], byte, long>? udpVideoSink)
+        Action<byte[], byte, long>? udpVideoSink,
+        Action? onFirstFrameEmitted)
     {
         EnsureMfStarted();
 
@@ -102,7 +104,7 @@ public sealed class DxgiMfRunner
             SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
             try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
 
-            return RunPipelineCore(spec, writer, isRestartRequested, log, token, udpVideoSink);
+            return RunPipelineCore(spec, writer, isRestartRequested, log, token, udpVideoSink, onFirstFrameEmitted);
         }
         finally
         {
@@ -118,15 +120,17 @@ public sealed class DxgiMfRunner
         Func<bool> isRestartRequested,
         Action<string> log,
         CancellationToken token,
-        Action<byte[], byte, long>? udpVideoSink)
+        Action<byte[], byte, long>? udpVideoSink,
+        Action? onFirstFrameEmitted)
     {
         bool isHevc = string.Equals(spec.Codec, "hevc", StringComparison.OrdinalIgnoreCase);
         var codecFlag = isHevc ? LumaFrameProtocol.FlagHevc : (byte)0;
         var outSubtype = isHevc ? MFVideoFormat_HEVC : MFVideoFormat_H264;
         var videoCodec = isHevc ? VideoCodec.Hevc : VideoCodec.Avc;
 
-        int outW = Math.Max(16, (int)(spec.Monitor.Width * (spec.ScalePercent / 100.0)) & ~1);
-        int outH = Math.Max(16, (int)(spec.Monitor.Height * (spec.ScalePercent / 100.0)) & ~1);
+        // Múltiplo de 8 evita E_INVALIDARG/travamento no Intel QSV MFT (ex.: 1920x1080 permanece exato; 810 -> 808)
+        int outW = Math.Max(16, (int)(spec.Monitor.Width * (spec.ScalePercent / 100.0)) & ~7);
+        int outH = Math.Max(16, (int)(spec.Monitor.Height * (spec.ScalePercent / 100.0)) & ~7);
         int fps = Math.Clamp(spec.Fps, 30, 144);
         int bitrateBps = ParseBitrateBps(spec.Bitrate);
         int gop = spec.UseUdpFec ? Math.Max(30, fps) : Math.Max(60, fps * 2);
@@ -381,15 +385,18 @@ public sealed class DxgiMfRunner
                         long now = Stopwatch.GetTimestamp();
                         double sinceStartMs = (now - startTicks) * 1000.0 / Stopwatch.Frequency;
                         double sinceLastMs = (now - lastEncodedTicks) * 1000.0 / Stopwatch.Frequency;
-                        // Se ainda não capturou nenhum quadro em 2.5s (ex.: desktop totalmente estático ou GPU híbrida),
-                        // dispara fallback automático para FFmpeg em vez de travar em tela preta!
-                        if (!hasFirstFrame && sinceStartMs >= 2500.0)
+                        // Enquanto ainda não emitiu o 1º quadro, permite enviar frames iniciais mesmo com tela estática
+                        // para destravar o priming de MFTs assíncronos (Intel QSV / NVENC)
+                        if (encodedFramesCount > 0)
+                        {
+                            if (!hasFirstFrame || (!_forceIdrPending && sinceLastMs < 500.0))
+                            {
+                                return false;
+                            }
+                        }
+                        else if (!hasFirstFrame && sinceStartMs >= 2000.0)
                         {
                             throw new InvalidOperationException("DXGI_NO_INITIAL_FRAME");
-                        }
-                        if (!hasFirstFrame || (!_forceIdrPending && sinceLastMs < 500.0))
-                        {
-                            return false;
                         }
                     }
                 }
@@ -407,6 +414,9 @@ public sealed class DxgiMfRunner
 
             try
             {
+                const int MF_EVENT_FLAG_NO_WAIT = 1;
+                const int MF_E_NO_EVENTS_AVAILABLE = unchecked((int)0xC00D3E80);
+
                 if (isAsync && eventGen != null)
                 {
                     while (!token.IsCancellationRequested && !isRestartRequested())
@@ -414,47 +424,66 @@ public sealed class DxgiMfRunner
                         if (!factory.IsCurrent)
                             throw new InvalidOperationException("DXGI_FACTORY_NOT_CURRENT");
 
-                        var ev = eventGen.GetEvent(0);
+                        IMFMediaEvent? ev = null;
                         try
                         {
-                            var evType = ev.EventType;
-                            if (evType == MediaEventTypes.TransformNeedInput)
-                            {
-                                int slotIdx = 0;
-                                while (!token.IsCancellationRequested && !isRestartRequested())
-                                {
-                                    if (CaptureNextIntoRing(out slotIdx)) break;
-                                }
-                                if (token.IsCancellationRequested || isRestartRequested()) break;
-
-                                if (_forceIdrPending && codecApi != null)
-                                {
-                                    _forceIdrPending = false;
-                                    TrySetCodecApiUInt32(codecApi, CODECAPI_AVEncVideoForceKeyFrame, 1);
-                                }
-
-                                long sampleTimeHns = frameIndex++ * frameDurationHns;
-                                SubmitD3D11Sample(encoder, nv12Ring[slotIdx]!, sampleTimeHns, frameDurationHns);
-                            }
-                            else if (evType == MediaEventTypes.TransformHaveOutput)
-                            {
-                                int emitted = DrainOutputSample(encoder, splitter, aus, writer, udpChannel?.Writer, codecFlag, startTicks, ref lastConfig);
-                                encodedFramesCount += emitted;
-                            }
+                            ev = eventGen.GetEvent(MF_EVENT_FLAG_NO_WAIT);
                         }
-                        finally
+                        catch (SharpGenException sge) when (sge.HResult == MF_E_NO_EVENTS_AVAILABLE)
                         {
-                            ev.Dispose();
+                            token.WaitHandle.WaitOne(2);
                         }
 
-                        // Watchdog de 3s: se o MFT não emitiu nenhum quadro, cai para FFmpeg automaticamente
+                        if (ev != null)
+                        {
+                            try
+                            {
+                                var evType = ev.EventType;
+                                if (evType == MediaEventTypes.TransformNeedInput)
+                                {
+                                    int slotIdx = 0;
+                                    while (!token.IsCancellationRequested && !isRestartRequested())
+                                    {
+                                        if (CaptureNextIntoRing(out slotIdx)) break;
+                                    }
+                                    if (token.IsCancellationRequested || isRestartRequested()) break;
+
+                                    if (_forceIdrPending && codecApi != null)
+                                    {
+                                        _forceIdrPending = false;
+                                        TrySetCodecApiUInt32(codecApi, CODECAPI_AVEncVideoForceKeyFrame, 1);
+                                    }
+
+                                    long sampleTimeHns = frameIndex++ * frameDurationHns;
+                                    SubmitD3D11Sample(encoder, nv12Ring[slotIdx]!, sampleTimeHns, frameDurationHns);
+                                }
+                                else if (evType == MediaEventTypes.TransformHaveOutput)
+                                {
+                                    int emitted = DrainOutputSample(encoder, splitter, aus, writer, udpChannel?.Writer, codecFlag, startTicks, ref lastConfig);
+                                    if (emitted > 0)
+                                    {
+                                        if (encodedFramesCount == 0)
+                                        {
+                                            log("[DXGI-HW] 1º quadro codificado e enviado ao tablet!");
+                                            onFirstFrameEmitted?.Invoke();
+                                        }
+                                        encodedFramesCount += emitted;
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                ev.Dispose();
+                            }
+                        }
+
                         long nowTicks = Stopwatch.GetTimestamp();
-                        if (encodedFramesCount == 0 && (nowTicks - startTicks) * 1000.0 / Stopwatch.Frequency >= 3000.0)
+                        if (encodedFramesCount == 0 && (nowTicks - startTicks) * 1000.0 / Stopwatch.Frequency >= 2500.0)
                         {
-                            log("[DXGI-HW] 0 quadros codificados em 3s — alternando automaticamente para FFmpeg.");
+                            log("[DXGI-HW] 0 quadros codificados em 2,5s — alternando automaticamente para FFmpeg.");
                             return FfmpegRunOutcome.Failed;
                         }
-                        if ((nowTicks - lastStatsLogTicks) * 1000.0 / Stopwatch.Frequency >= 5000.0)
+                        if (encodedFramesCount > 0 && (nowTicks - lastStatsLogTicks) * 1000.0 / Stopwatch.Frequency >= 5000.0)
                         {
                             lastStatsLogTicks = nowTicks;
                             log($"[DXGI-HW] Ativo • {encodedFramesCount} quadros enviados ({modeTag})");
@@ -480,12 +509,20 @@ public sealed class DxgiMfRunner
                         long sampleTimeHns = frameIndex++ * frameDurationHns;
                         SubmitD3D11Sample(encoder, nv12Ring[slotIdx]!, sampleTimeHns, frameDurationHns);
                         int emitted = DrainOutputSample(encoder, splitter, aus, writer, udpChannel?.Writer, codecFlag, startTicks, ref lastConfig);
-                        encodedFramesCount += emitted;
+                        if (emitted > 0)
+                        {
+                            if (encodedFramesCount == 0)
+                            {
+                                log("[DXGI-HW] 1º quadro codificado e enviado ao tablet!");
+                                onFirstFrameEmitted?.Invoke();
+                            }
+                            encodedFramesCount += emitted;
+                        }
 
                         long nowTicks = Stopwatch.GetTimestamp();
-                        if (encodedFramesCount == 0 && (nowTicks - startTicks) * 1000.0 / Stopwatch.Frequency >= 3000.0)
+                        if (encodedFramesCount == 0 && (nowTicks - startTicks) * 1000.0 / Stopwatch.Frequency >= 2500.0)
                         {
-                            log("[DXGI-HW] 0 quadros codificados em 3s — alternando automaticamente para FFmpeg.");
+                            log("[DXGI-HW] 0 quadros codificados em 2,5s — alternando automaticamente para FFmpeg.");
                             return FfmpegRunOutcome.Failed;
                         }
                     }
