@@ -13,7 +13,7 @@ class LumaUdpReassembler {
     companion object {
         const val MAGIC: Int = 0x4C55
         const val HEADER_SIZE: Int = 20
-        const val DEFAULT_UDP_PORT: Int = 9003
+        const val DEFAULT_UDP_PORT: Int = 47998
         const val MAX_SHARD_PAYLOAD: Int = 1360
         const val MAX_BLOCK_DATA_SHARDS: Int = 8
 

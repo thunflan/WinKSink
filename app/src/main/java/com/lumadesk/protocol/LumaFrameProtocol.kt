@@ -28,9 +28,10 @@ object LumaFrameProtocol {
     const val FLAG_KEYFRAME: Int = 0x01
     const val FLAG_HEVC: Int = 0x02
 
-    const val DEFAULT_MEDIA_PORT: Int = 9000
-    const val DEFAULT_CONTROL_PORT: Int = 9001
-    const val DEFAULT_DISCOVERY_PORT: Int = 9002
+    // Padrão de portas estilo Sunshine (faixa alta sem conflito com 9000-9003)
+    const val DEFAULT_MEDIA_PORT: Int = 47989
+    const val DEFAULT_CONTROL_PORT: Int = 47999
+    const val DEFAULT_DISCOVERY_PORT: Int = 47997
 
     const val DISCOVER_REQUEST: String = "LUMADESK_DISCOVER_V1"
     const val DISCOVER_RESPONSE_PREFIX: String = "LUMADESK_HERE_V1"

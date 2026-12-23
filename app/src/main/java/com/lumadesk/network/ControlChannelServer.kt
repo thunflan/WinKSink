@@ -120,7 +120,9 @@ class ControlChannelServer(
         try {
             val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
             while (running && !sock.isClosed) {
-                val line = reader.readLine() ?: break
+                val rawLine = reader.readLine() ?: break
+                val line = rawLine.trimStart('\uFEFF').trim()
+                if (line.isEmpty()) continue
                 val parts = line.split(' ', '\t').filter { it.isNotEmpty() }
                 if (parts.isEmpty()) continue
                 when (parts[0]) {

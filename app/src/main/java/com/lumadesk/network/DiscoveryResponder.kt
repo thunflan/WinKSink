@@ -43,7 +43,7 @@ class DiscoveryResponder(
                     sock = DatagramSocket(null).apply {
                         reuseAddress = true
                         broadcast = true
-                        bind(InetSocketAddress(port))
+                        bind(InetSocketAddress("0.0.0.0", port))
                     }
                     break
                 } catch (be: java.net.BindException) {
@@ -62,15 +62,15 @@ class DiscoveryResponder(
 
             val recvBuf = ByteArray(256)
             while (running && !sock.isClosed) {
-                val packet = DatagramPacket(recvBuf, recvBuf.size)
-                sock.receive(packet)
-                val srcAddr = packet.address
-                val srcPort = packet.port
-                if (srcAddr == null || srcPort !in 1..65535 || packet.length <= 0) continue
+                try {
+                    val packet = DatagramPacket(recvBuf, recvBuf.size)
+                    sock.receive(packet)
+                    val srcAddr = packet.address
+                    val srcPort = packet.port
+                    if (srcAddr == null || srcPort !in 1..65535 || packet.length <= 0) continue
 
-                val msg = String(packet.data, packet.offset, packet.length, Charsets.UTF_8).trim()
-                if (msg == LumaFrameProtocol.DISCOVER_REQUEST) {
-                    try {
+                    val msg = String(packet.data, packet.offset, packet.length, Charsets.UTF_8).trim()
+                    if (msg == LumaFrameProtocol.DISCOVER_REQUEST) {
                         val replyText = listOf(
                             LumaFrameProtocol.DISCOVER_RESPONSE_PREFIX,
                             deviceName,
@@ -82,15 +82,15 @@ class DiscoveryResponder(
                         val bytes = replyText.toByteArray(Charsets.UTF_8)
                         val reply = DatagramPacket(bytes, bytes.size, srcAddr, srcPort)
                         sock.send(reply)
-                    } catch (sendErr: Exception) {
-                        Log.w(TAG, "Ignorando erro ao responder sonda UDP ($srcAddr:$srcPort): ${sendErr.message}")
                     }
+                } catch (pktErr: Exception) {
+                    if (!running || sock.isClosed) break
+                    Log.w(TAG, "Sonda UDP ignorada em :$port (${pktErr.message})")
                 }
             }
         } catch (e: Exception) {
             if (running) {
                 Log.w(TAG, "DiscoveryResponder encerrado: ${e.message}")
-                onBindError("Erro UDP :$port: ${e.message}")
             }
         } finally {
             stop()

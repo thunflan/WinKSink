@@ -25,7 +25,7 @@ public static class LumaUdpFec
 {
     public const ushort Magic = 0x4C55;
     public const int HeaderSize = 20;
-    public const int DefaultUdpPort = 9003;
+    public const int DefaultUdpPort = 47998;
     public const int MaxShardPayload = 1360;
     public const int MaxBlockDataShards = 8;
 

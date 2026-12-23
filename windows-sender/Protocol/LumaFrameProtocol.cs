@@ -27,9 +27,10 @@ public static class LumaFrameProtocol
     public const byte FlagKeyframe = 0x01;
     public const byte FlagHevc = 0x02;
 
-    public const int DefaultMediaPort = 9000;
-    public const int DefaultControlPort = 9001;
-    public const int DefaultDiscoveryPort = 9002;
+    // Padrão de portas estilo Sunshine (faixa alta sem conflito com 9000-9003)
+    public const int DefaultMediaPort = 47989;
+    public const int DefaultControlPort = 47999;
+    public const int DefaultDiscoveryPort = 47997;
 
     public const string DiscoverRequest = "LUMADESK_DISCOVER_V1";
     public const string DiscoverResponsePrefix = "LUMADESK_HERE_V1";

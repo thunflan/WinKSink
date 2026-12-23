@@ -36,10 +36,22 @@ class LumaUdpReceiver(
         reassembler.reset()
 
         try {
-            val sock = DatagramSocket(null).apply {
-                reuseAddress = true
-                receiveBufferSize = 2 * 1024 * 1024 // 2 MB para absorver bursts de keyframes sem drop no kernel
-                bind(InetSocketAddress(port))
+            var sock: DatagramSocket? = null
+            for (attempt in 1..3) {
+                try {
+                    sock = DatagramSocket(null).apply {
+                        reuseAddress = true
+                        receiveBufferSize = 2 * 1024 * 1024 // 2 MB para absorver bursts de keyframes sem drop no kernel
+                        bind(InetSocketAddress("0.0.0.0", port))
+                    }
+                    break
+                } catch (_: java.net.BindException) {
+                    if (attempt < 3) kotlinx.coroutines.delay(250)
+                }
+            }
+            if (sock == null) {
+                Log.w(TAG, "Porta UDP :$port indisponível; vídeo seguirá via TCP.")
+                return@withContext
             }
             socket = sock
             Log.i(TAG, "LumaUdpReceiver ouvindo em UDP :$port (FEC ativo)")
@@ -47,20 +59,25 @@ class LumaUdpReceiver(
             val buf = ByteArray(2048)
             var lastDropped = 0L
             while (running && !sock.isClosed) {
-                val pkt = DatagramPacket(buf, buf.size)
-                sock.receive(pkt)
-                val len = pkt.length
-                if (len <= 0) continue
-                onBytesReceived(len)
+                try {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    val len = pkt.length
+                    if (len <= 0) continue
+                    onBytesReceived(len)
 
-                val assembled = reassembler.onPacket(buf, len)
-                val curDropped = reassembler.droppedFramesCount
-                if (curDropped > lastDropped) {
-                    onFramesDropped(curDropped - lastDropped)
-                    lastDropped = curDropped
-                }
-                if (assembled != null) {
-                    onVideoFrame(assembled)
+                    val assembled = reassembler.onPacket(buf, len)
+                    val curDropped = reassembler.droppedFramesCount
+                    if (curDropped > lastDropped) {
+                        onFramesDropped(curDropped - lastDropped)
+                        lastDropped = curDropped
+                    }
+                    if (assembled != null) {
+                        onVideoFrame(assembled)
+                    }
+                } catch (pktErr: Exception) {
+                    if (!running || sock.isClosed) break
+                    Log.w(TAG, "Pacote UDP ignorado: ${pktErr.message}")
                 }
             }
         } catch (e: Exception) {

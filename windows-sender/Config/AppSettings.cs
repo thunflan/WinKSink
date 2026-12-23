@@ -15,13 +15,13 @@ public sealed class AppSettings
     ];
 
     public string LastIp { get; set; } = "";
-    public int Port { get; set; } = 9000;
+    public int Port { get; set; } = 47989;
     public bool AutoConnect { get; set; } = true;
     public bool MinimizeToTray { get; set; } = false;
     public int QualityIndex { get; set; } = 2; // Alta (14M / 100%)
     public int Fps { get; set; } = 60;
     public int LatencyMode { get; set; } = 0; // 0=Zero (Direto), 1=Equilibrado (Choreographer), 2=Estável
-    public int EngineMode { get; set; } = 0; // 0=Nativo DXGI+HW (Zero-ADM), 1=FFmpeg, 2=Sunshine Portátil
+    public int EngineMode { get; set; } = 0; // 0=Nativo DXGI+HW (Estilo Sunshine), 1=FFmpeg
     public int TransportMode { get; set; } = 0; // 0=Auto (USB->TCP, Wi-Fi->UDP+FEC), 1=UDP+FEC, 2=TCP
     public string Codec { get; set; } = "h264"; // "h264" ou "hevc"
     public int CaptureMode { get; set; } = 0; // 0=Auto, 1=DXGI, 2=GDI
@@ -64,6 +64,7 @@ public sealed class AppSettings
                     loaded.LatencyMode = Math.Clamp(loaded.LatencyMode, 0, 2);
                     loaded.EngineMode = Math.Clamp(loaded.EngineMode, 0, 1);
                     loaded.Codec = string.Equals(loaded.Codec, "hevc", StringComparison.OrdinalIgnoreCase) ? "hevc" : "h264";
+                    if (loaded.Port == 9000) loaded.Port = 47989; // migração automática para padrão Sunshine
                     loaded.Port = Math.Clamp(loaded.Port, 1, 65534);
                     return loaded;
                 }

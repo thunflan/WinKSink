@@ -454,7 +454,10 @@ public sealed class MainWindow : Window
             fontSize: 11.5);
         adbBtn.Click += (_, _) =>
         {
-            if (_discovery.TrySetupAdbForward(_settings.Port, _settings.Port + 1, out var detail))
+            int ctrlPort = _settings.Port == LumaDesk.Protocol.LumaFrameProtocol.DefaultMediaPort
+                ? LumaDesk.Protocol.LumaFrameProtocol.DefaultControlPort
+                : _settings.Port + 10;
+            if (_discovery.TrySetupAdbForward(_settings.Port, ctrlPort, out var detail))
             {
                 AppendLog($"[ADB] {detail}");
                 SetManualEndpoint("127.0.0.1", _settings.Port, TabletTransportKind.UsbAdb, "Tablet (USB ADB)");
@@ -738,7 +741,10 @@ public sealed class MainWindow : Window
 
     private void SetManualEndpoint(string ip, int mediaPort, TabletTransportKind kind, string name)
     {
-        _selectedTablet = new TabletEndpoint(name, ip, mediaPort, mediaPort + 1, "—", true, kind);
+        int ctrlPort = mediaPort == LumaDesk.Protocol.LumaFrameProtocol.DefaultMediaPort
+            ? LumaDesk.Protocol.LumaFrameProtocol.DefaultControlPort
+            : mediaPort + 10;
+        _selectedTablet = new TabletEndpoint(name, ip, mediaPort, ctrlPort, "—", true, kind);
         _settings.LastIp = ip;
         _settings.Port = mediaPort;
         _settings.Save();

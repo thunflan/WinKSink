@@ -63,8 +63,11 @@ public sealed class StreamingCoordinator : IDisposable
         _sessionCts = cts;
         var token = cts.Token;
 
+        int controlPort = mediaPort == LumaFrameProtocol.DefaultMediaPort
+            ? LumaFrameProtocol.DefaultControlPort
+            : mediaPort + 10;
         EmitState(true, false, $"Conectando em {host}:{mediaPort} ({transportLabel})...", "");
-        _ = Task.Run(() => RunWithReconnectAsync(cts, host, mediaPort, mediaPort + 1, token), token);
+        _ = Task.Run(() => RunWithReconnectAsync(cts, host, mediaPort, controlPort, token), token);
     }
 
     public void UpdateMonitor(MonitorTarget monitor)
@@ -254,11 +257,14 @@ public sealed class StreamingCoordinator : IDisposable
 
                     mediaTcp.SendBufferSize = SendBufferForMode(_settings.LatencyMode);
                     bool useUdp = IsUdpFecEnabled();
-                    using var udpClient = useUdp ? CreateUdpVideoClient(host, mediaPort + 3) : null;
+                    int udpPort = mediaPort == LumaFrameProtocol.DefaultMediaPort
+                        ? LumaUdpFec.DefaultUdpPort
+                        : mediaPort + 9;
+                    using var udpClient = useUdp ? CreateUdpVideoClient(host, udpPort) : null;
                     Action<byte[], byte, long>? udpSink = null;
                     if (udpClient != null)
                     {
-                        Log($"Transporte de vídeo: UDP + XOR FEC (:{mediaPort + 3}, Zero-ADM outbound)");
+                        Log($"Transporte de vídeo: UDP + XOR FEC (:{udpPort}, padrão Sunshine)");
                         udpSink = (data, flags, ptsUs) =>
                         {
                             var packets = LumaUdpFec.PacketizeFrame(
@@ -356,8 +362,9 @@ public sealed class StreamingCoordinator : IDisposable
                 await tcp.ConnectAsync(host, controlPort, c.Token);
             }
 
-            using var reader = new StreamReader(tcp.GetStream(), Encoding.UTF8);
-            var writer = new StreamWriter(tcp.GetStream(), Encoding.UTF8) { AutoFlush = true };
+            var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+            using var reader = new StreamReader(tcp.GetStream(), utf8NoBom);
+            var writer = new StreamWriter(tcp.GetStream(), utf8NoBom) { AutoFlush = true, NewLine = "\n" };
             lock (_ctrlWriteLock) _controlWriter = writer;
 
             SendSyncToAndroid();
@@ -367,7 +374,7 @@ public sealed class StreamingCoordinator : IDisposable
             {
                 var line = await reader.ReadLineAsync(token);
                 if (line == null) break;
-                HandleControlLine(line);
+                HandleControlLine(line.TrimStart('\uFEFF'));
             }
         }
         catch (OperationCanceledException) { }
@@ -467,6 +474,8 @@ public sealed class StreamingCoordinator : IDisposable
                     _settings.Save();
                     Log($"Ajuste ao vivo do tablet: {newFps} FPS • {parts[2]} • {_settings.Codec.ToUpperInvariant()}");
                     RemoteSettingsChanged?.Invoke();
+                    SendSyncToAndroid();
+                    EmitCurrentConnectedState();
                     RequestEncoderRestart();
                 }
                 break;
