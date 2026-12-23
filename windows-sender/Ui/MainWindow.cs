@@ -26,8 +26,6 @@ public sealed class MainWindow : Window
     private readonly AppSettings _settings;
     private readonly TabletDiscoveryService _discovery = new();
     private readonly StreamingCoordinator _coordinator;
-    private readonly SunshineHostController _sunshine = new();
-    private CancellationTokenSource? _sunshineCts;
     private readonly TrayController _tray;
 
     private List<MonitorTarget> _monitors = [];
@@ -51,7 +49,6 @@ public sealed class MainWindow : Window
     private readonly TextBox _ipBox = ObsidianTheme.CreateDarkTextBox("IP do tablet");
     private readonly ComboBox _monitorCombo = ObsidianTheme.CreateDarkComboBox();
     private readonly ComboBox _engineCombo = ObsidianTheme.CreateDarkComboBox(32);
-    private readonly Button _sunshineWebUiBtn;
     private readonly Button[] _qualityButtons = new Button[4];
     private readonly Button _audioToggleBtn;
     private readonly CheckBox _autoConnectCheck;
@@ -114,18 +111,6 @@ public sealed class MainWindow : Window
             _coordinator.ToggleAudio();
             SyncControlsFromSettings();
         };
-
-        _sunshineWebUiBtn = ObsidianTheme.CreateRoundedButton(
-            "WebUI Sunshine (:47990)",
-            ObsidianTheme.AccentSoft,
-            ObsidianTheme.Accent,
-            cornerRadius: 10,
-            padding: new Thickness(12, 7, 12, 7),
-            border: ObsidianTheme.Accent,
-            fontSize: 11.5);
-        _sunshineWebUiBtn.Margin = new Thickness(0, 8, 0, 0);
-        _sunshineWebUiBtn.Visibility = Visibility.Collapsed;
-        _sunshineWebUiBtn.Click += (_, _) => SunshineHostController.OpenWebUi();
 
         _autoConnectCheck = ObsidianTheme.CreateDarkCheckBox("Auto-conectar", _settings.AutoConnect);
         _autoConnectCheck.Checked += (_, _) => SavePref(() => _settings.AutoConnect = true);
@@ -196,8 +181,6 @@ public sealed class MainWindow : Window
         _coordinator.StateChanged += snap => Dispatcher.Invoke(() => OnSessionStateChanged(snap));
         _coordinator.LogLine += line => Dispatcher.Invoke(() => AppendLog(line));
         _coordinator.RemoteSettingsChanged += () => Dispatcher.Invoke(SyncControlsFromSettings);
-        _sunshine.LogLine += line => Dispatcher.Invoke(() => AppendLog(line));
-        _sunshine.StateChanged += (running, msg) => Dispatcher.Invoke(() => OnSunshineStateChanged(running, msg));
 
         SourceInitialized += (_, _) => ApplyWindowChromeHints();
         Closing += OnWindowClosing;
@@ -411,11 +394,10 @@ public sealed class MainWindow : Window
         subQuickRow.Children.Add(_autoConnectCheck);
         quickCardStack.Children.Add(subQuickRow);
 
-        var engineLabel = ObsidianTheme.CreateSectionLabel("Motor de vídeo (compare Opção 1 vs Opção 2)");
+        var engineLabel = ObsidianTheme.CreateSectionLabel("Motor de vídeo (100% nativo Zero-ADM)");
         engineLabel.Margin = new Thickness(0, 11, 0, 4);
         quickCardStack.Children.Add(engineLabel);
         quickCardStack.Children.Add(_engineCombo);
-        quickCardStack.Children.Add(_sunshineWebUiBtn);
 
         stack.Children.Add(WrapMargin(ObsidianTheme.CreateCard(quickCardStack, new Thickness(16, 12, 16, 12)), 0, 0, 0, 12));
 
@@ -595,25 +577,14 @@ public sealed class MainWindow : Window
             _coordinator.ApplyLiveSettings();
         };
 
-        _engineCombo.Items.Add("Opção 1: Nativo DXGI + GPU HW (Zero-ADM)");
-        _engineCombo.Items.Add("Compatibilidade: FFmpeg (Zero-ADM)");
-        _engineCombo.Items.Add("Opção 2: Sunshine Portátil + Moonlight");
+        _engineCombo.Items.Add("Nativo DXGI + GPU HW (Estilo Sunshine — Recomendado)");
+        _engineCombo.Items.Add("FFmpeg (Compatibilidade)");
         _engineCombo.SelectionChanged += (_, _) =>
         {
             if (_suppressEvents) return;
-            _settings.EngineMode = Math.Clamp(_engineCombo.SelectedIndex, 0, 2);
+            _settings.EngineMode = Math.Clamp(_engineCombo.SelectedIndex, 0, 1);
             _settings.Save();
-            if (_settings.EngineMode == 2)
-            {
-                _coordinator.StopSession();
-            }
-            else
-            {
-                StopSunshine();
-                _coordinator.ApplyLiveSettings();
-            }
-            SyncControlsFromSettings();
-            UpdateTabletCardUI();
+            _coordinator.ApplyLiveSettings();
         };
     }
 
@@ -672,8 +643,7 @@ public sealed class MainWindow : Window
         _captureCombo.SelectedIndex = Math.Clamp(_settings.CaptureMode, 0, 2);
         _encoderCombo.SelectedIndex = Math.Clamp(_settings.EncoderChoice, 0, 4);
         _transportCombo.SelectedIndex = Math.Clamp(_settings.TransportMode, 0, 2);
-        _engineCombo.SelectedIndex = Math.Clamp(_settings.EngineMode, 0, 2);
-        _sunshineWebUiBtn.Visibility = _settings.EngineMode == 2 ? Visibility.Visible : Visibility.Collapsed;
+        _engineCombo.SelectedIndex = Math.Clamp(_settings.EngineMode, 0, 1);
         _suppressEvents = false;
     }
 
@@ -714,35 +684,6 @@ public sealed class MainWindow : Window
 
     private void UpdateTabletCardUI()
     {
-        if (_settings.EngineMode == 2)
-        {
-            _tabletTitle.Text = "Modo Sunshine Portátil + Moonlight";
-            _tabletSubtitle.Text = SunshineHostController.FindSunshineExe() != null
-                ? "sunshine.exe pronto • Conecte pelo app Moonlight no tablet"
-                : "Clique abaixo para baixar e iniciar o Sunshine portátil (GitHub oficial)";
-            _transportBadge.Visibility = Visibility.Visible;
-            _transportBadge.Background = ObsidianTheme.AccentSoft;
-            _transportBadgeText.Foreground = ObsidianTheme.Accent;
-            _transportBadgeText.Text = "Sunshine";
-
-            _heroBtn.IsEnabled = true;
-            if (_sunshine.IsRunning)
-            {
-                _heroBtn.Content = "Parar Sunshine";
-                _heroBtn.Background = ObsidianTheme.DangerSoft;
-                _heroBtn.Foreground = ObsidianTheme.Danger;
-            }
-            else
-            {
-                _heroBtn.Content = SunshineHostController.FindSunshineExe() != null
-                    ? "Iniciar Sunshine Host"
-                    : "Baixar e iniciar Sunshine";
-                _heroBtn.Background = ObsidianTheme.AccentHero;
-                _heroBtn.Foreground = ObsidianTheme.BgCanvas;
-            }
-            return;
-        }
-
         if (_selectedTablet != null)
         {
             _tabletTitle.Text = _selectedTablet.DeviceName;
@@ -807,28 +748,6 @@ public sealed class MainWindow : Window
 
     private void OnHeroClicked()
     {
-        if (_settings.EngineMode == 2)
-        {
-            if (_sunshine.IsRunning)
-            {
-                StopSunshine();
-            }
-            else
-            {
-                _sunshineCts?.Cancel();
-                _sunshineCts = new CancellationTokenSource();
-                var mon = _monitorCombo.SelectedItem as MonitorTarget ?? _monitors.FirstOrDefault();
-                _heroBtn.IsEnabled = false;
-                _heroBtn.Content = "Iniciando Sunshine...";
-                _ = Task.Run(async () =>
-                {
-                    await _sunshine.StartOrDownloadAsync(mon, _sunshineCts.Token);
-                    Dispatcher.Invoke(UpdateTabletCardUI);
-                });
-            }
-            return;
-        }
-
         if (_coordinator.IsActive)
         {
             DisconnectManually();
@@ -848,25 +767,8 @@ public sealed class MainWindow : Window
         StartSelectedSession();
     }
 
-    private void StopSunshine()
-    {
-        try { _sunshineCts?.Cancel(); } catch { }
-        _sunshineCts = null;
-        _sunshine.Stop();
-        UpdateTabletCardUI();
-    }
-
-    private void OnSunshineStateChanged(bool running, string message)
-    {
-        _statusDot.Fill = running ? ObsidianTheme.Success : ObsidianTheme.TextMuted;
-        _telemetryText.Text = message;
-        _telemetryText.Foreground = running ? ObsidianTheme.Success : ObsidianTheme.TextSecondary;
-        UpdateTabletCardUI();
-    }
-
     private void StartSelectedSession()
     {
-        if (_settings.EngineMode == 2) return;
         if (_selectedTablet == null) return;
         if (_monitorCombo.SelectedItem is not MonitorTarget monitor)
         {
@@ -946,7 +848,6 @@ public sealed class MainWindow : Window
     {
         _discovery.Dispose();
         _coordinator.Dispose();
-        _sunshine.Dispose();
         _tray.Dispose();
     }
 

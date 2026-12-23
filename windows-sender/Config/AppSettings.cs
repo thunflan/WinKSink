@@ -62,6 +62,7 @@ public sealed class AppSettings
                 {
                     loaded.QualityIndex = Math.Clamp(loaded.QualityIndex, 0, QualityPresets.Length - 1);
                     loaded.LatencyMode = Math.Clamp(loaded.LatencyMode, 0, 2);
+                    loaded.EngineMode = Math.Clamp(loaded.EngineMode, 0, 1);
                     loaded.Codec = string.Equals(loaded.Codec, "hevc", StringComparison.OrdinalIgnoreCase) ? "hevc" : "h264";
                     loaded.Port = Math.Clamp(loaded.Port, 1, 65534);
                     return loaded;

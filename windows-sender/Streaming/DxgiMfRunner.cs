@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading.Channels;
 using LumaDesk.Display;
 using LumaDesk.Protocol;
 using SharpGen.Runtime;
@@ -12,12 +13,17 @@ using Vortice.MediaFoundation;
 namespace LumaDesk.Streaming;
 
 /// <summary>
-/// Motor nativo de captura e codificação GPU in-process (Zero-ADM, sem subprocesso ffmpeg.exe):
-/// - Captura direta da VRAM via DXGI Desktop Duplication (IDXGIOutputDuplication), a mesma API do Sunshine.
-/// - Conversão de cor BGRA -> NV12 e escala 100% na GPU via ID3D11VideoProcessor (Zero-Copy).
-/// - Codificação H.264 / HEVC direta via Hardware MFT do Windows Media Foundation (NVENC / Intel QSV / AMD AMF)
-///   com CODECAPI_AVLowLatencyMode = TRUE, B-frames = 0 e emissão imediata quadro a quadro (sem pipe!).
-/// - Suporta pedido instantâneo de keyframe (IDR) sem reiniciar o encoder.
+/// Motor nativo de captura e codificação GPU in-process inspirado diretamente no código do Sunshine
+/// (display_base.cpp + display_vram.cpp + stream.cpp), mantendo 100% Zero-ADM no Windows:
+///
+/// 1. Captura orientada a eventos via DXGI Desktop Duplication (IDXGIOutputDuplication):
+///    - Em movimento: frame-pacing preciso com timeBeginPeriod(1) + AcquireNextFrame(0ms) (sem dupla espera!).
+///    - Em tela estática: AcquireNextFrame(100ms) acorda em <1ms no instante exato em que a GPU atualiza a tela.
+/// 2. Zero-Copy na VRAM com Ring Buffer de 3 texturas NV12 (ID3D11VideoProcessor BGRA -> NV12):
+///    - Evita stall entre a captura do quadro N+1 e a codificação assíncrona do quadro N na GPU.
+/// 3. Codificação direta via Media Foundation Hardware MFT (NVENC / Intel QSV / AMD AMF):
+///    - MF_LOW_LATENCY = 1 + CODECAPI_AVLowLatencyMode = TRUE + B-frames = 0 + IDR instantâneo.
+/// 4. Envio UDP+FEC desacoplado em thread de alta prioridade com fila de 2 quadros (DropOldest).
 /// </summary>
 public sealed class DxgiMfRunner
 {
@@ -33,21 +39,33 @@ public sealed class DxgiMfRunner
     private static readonly Guid CODECAPI_AVEncMPVDefaultBPictureCount = new("8D390AAC-DC5C-4200-B57F-814D04BABAB2");
     private static readonly Guid CODECAPI_AVEncMPVGOPSize = new("95F31B26-95A4-41AA-9303-246A7FC6EEF1");
     private static readonly Guid CODECAPI_AVEncVideoForceKeyFrame = new("398C1B98-8353-475A-9EF2-8F265D260345");
-
-    private static readonly Guid IID_IMFTransform = new("BF94C121-5B05-4E6F-8000-BA598961414D");
     private static readonly Guid IID_ID3D11Texture2D = new("6F15AAF2-D208-4E89-9AB4-489535D34F9C");
 
     private const uint MFT_ENUM_FLAG_SYNCMFT = 0x00000001;
     private const uint MFT_ENUM_FLAG_ASYNCMFT = 0x00000002;
     private const uint MFT_ENUM_FLAG_HARDWARE = 0x00000004;
     private const uint MFT_ENUM_FLAG_SORTANDFILTER = 0x00000040;
-    private const uint MF_SDK_VERSION = 0x00020070;
+    private const int RING_SIZE = 3;
+
+    private const uint ES_CONTINUOUS = 0x80000000;
+    private const uint ES_DISPLAY_REQUIRED = 0x00000002;
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint uPeriod);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint esFlags);
+
+    private readonly record struct PendingUdpPacket(byte[] Data, byte Flags, long PtsUs);
 
     private static readonly object MfInitLock = new();
     private static bool _mfStarted;
 
     private volatile bool _forceIdrPending;
-    public string ActiveEncoderLabel { get; private set; } = "GPU-HW";
+    public string ActiveEncoderLabel { get; private set; } = "DXGI+GPU";
 
     public void RequestImmediateIdr() => _forceIdrPending = true;
 
@@ -59,7 +77,11 @@ public sealed class DxgiMfRunner
         CancellationToken token,
         Action<byte[], byte, long>? udpVideoSink = null)
     {
-        return Task.Run(() => RunBlocking(spec, writer, isRestartRequested, log, token, udpVideoSink), token);
+        return Task.Factory.StartNew(
+            () => RunBlocking(spec, writer, isRestartRequested, log, token, udpVideoSink),
+            token,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
     }
 
     private FfmpegRunOutcome RunBlocking(
@@ -72,6 +94,32 @@ public sealed class DxgiMfRunner
     {
         EnsureMfStarted();
 
+        bool timerRaised = false;
+        try
+        {
+            timeBeginPeriod(1);
+            timerRaised = true;
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
+            try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch { }
+
+            return RunPipelineCore(spec, writer, isRestartRequested, log, token, udpVideoSink);
+        }
+        finally
+        {
+            try { Thread.CurrentThread.Priority = ThreadPriority.Normal; } catch { }
+            try { SetThreadExecutionState(ES_CONTINUOUS); } catch { }
+            if (timerRaised) try { timeEndPeriod(1); } catch { }
+        }
+    }
+
+    private FfmpegRunOutcome RunPipelineCore(
+        FfmpegStreamSpec spec,
+        LumaFrameWriter writer,
+        Func<bool> isRestartRequested,
+        Action<string> log,
+        CancellationToken token,
+        Action<byte[], byte, long>? udpVideoSink)
+    {
         bool isHevc = string.Equals(spec.Codec, "hevc", StringComparison.OrdinalIgnoreCase);
         var codecFlag = isHevc ? LumaFrameProtocol.FlagHevc : (byte)0;
         var outSubtype = isHevc ? MFVideoFormat_HEVC : MFVideoFormat_H264;
@@ -94,11 +142,13 @@ public sealed class DxgiMfRunner
         ID3D11VideoProcessorEnumerator? vpEnum = null;
         ID3D11VideoProcessor? vp = null;
         ID3D11Texture2D? bgraTex = null;
-        ID3D11Texture2D? nv12Tex = null;
         ID3D11VideoProcessorInputView? vpInView = null;
-        ID3D11VideoProcessorOutputView? vpOutView = null;
+        var nv12Ring = new ID3D11Texture2D?[RING_SIZE];
+        var vpOutViews = new ID3D11VideoProcessorOutputView?[RING_SIZE];
         IMFDXGIDeviceManager? dxgiManager = null;
         IMFTransform? encoder = null;
+        Channel<PendingUdpPacket>? udpChannel = null;
+        Task? udpSenderTask = null;
 
         try
         {
@@ -133,8 +183,8 @@ public sealed class DxgiMfRunner
 
             duplication = output1!.DuplicateOutput(d3dDevice);
             var dupDesc = duplication.Description;
-            int srcW = Math.Max(16, (int)dupDesc.ModeDescription.Width);
-            int srcH = Math.Max(16, (int)dupDesc.ModeDescription.Height);
+            int srcW = dupDesc.ModeDescription.Width > 0 ? (int)dupDesc.ModeDescription.Width : Math.Max(16, spec.Monitor.Width);
+            int srcH = dupDesc.ModeDescription.Height > 0 ? (int)dupDesc.ModeDescription.Height : Math.Max(16, spec.Monitor.Height);
 
             videoDevice = d3dDevice.QueryInterfaceOrNull<ID3D11VideoDevice>();
             videoContext = d3dContext.QueryInterfaceOrNull<ID3D11VideoContext>();
@@ -151,18 +201,6 @@ public sealed class DxgiMfRunner
                 MipLevels = 1,
                 ArraySize = 1,
                 Format = Format.B8G8R8A8_UNorm,
-                SampleDescription = new SampleDescription(1, 0),
-                Usage = ResourceUsage.Default,
-                BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource
-            });
-
-            nv12Tex = d3dDevice.CreateTexture2D(new Texture2DDescription
-            {
-                Width = (uint)outW,
-                Height = (uint)outH,
-                MipLevels = 1,
-                ArraySize = 1,
-                Format = Format.NV12,
                 SampleDescription = new SampleDescription(1, 0),
                 Usage = ResourceUsage.Default,
                 BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource
@@ -190,14 +228,30 @@ public sealed class DxgiMfRunner
                     ViewDimension = VideoProcessorInputViewDimension.Texture2D,
                     Texture2D = new Texture2DVideoProcessorInputView { MipSlice = 0, ArraySlice = 0 }
                 });
-            vpOutView = videoDevice.CreateVideoProcessorOutputView(
-                nv12Tex,
-                vpEnum,
-                new VideoProcessorOutputViewDescription
+
+            // Ring buffer de 3 texturas NV12 na VRAM (mesmo padrão Zero-Copy do Sunshine)
+            for (int i = 0; i < RING_SIZE; i++)
+            {
+                nv12Ring[i] = d3dDevice.CreateTexture2D(new Texture2DDescription
                 {
-                    ViewDimension = VideoProcessorOutputViewDimension.Texture2D,
-                    Texture2D = new Texture2DVideoProcessorOutputView { MipSlice = 0 }
+                    Width = (uint)outW,
+                    Height = (uint)outH,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = Format.NV12,
+                    SampleDescription = new SampleDescription(1, 0),
+                    Usage = ResourceUsage.Default,
+                    BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource
                 });
+                vpOutViews[i] = videoDevice.CreateVideoProcessorOutputView(
+                    nv12Ring[i]!,
+                    vpEnum,
+                    new VideoProcessorOutputViewDescription
+                    {
+                        ViewDimension = VideoProcessorOutputViewDimension.Texture2D,
+                        Texture2D = new Texture2DVideoProcessorOutputView { MipSlice = 0 }
+                    });
+            }
 
             dxgiManager = MediaFactory.MFCreateDXGIDeviceManager();
             dxgiManager.ResetDevice(d3dDevice);
@@ -212,6 +266,30 @@ public sealed class DxgiMfRunner
             var modeTag = spec.UseUdpFec && udpVideoSink != null ? "UDP+FEC" : "TCP";
             log($"[DXGI-HW/{modeTag}] Motor nativo ativo: {friendlyName} • {outW}×{outH}@{fps} • {spec.Bitrate} (Zero-Copy GPU)");
 
+            // Canal UDP desacoplado de alta prioridade (fila de 2 quadros DropOldest: rede nunca trava o encoder!)
+            if (spec.UseUdpFec && udpVideoSink != null)
+            {
+                udpChannel = Channel.CreateBounded<PendingUdpPacket>(new BoundedChannelOptions(2)
+                {
+                    FullMode = BoundedChannelFullMode.DropOldest,
+                    SingleReader = true,
+                    SingleWriter = true
+                });
+                var chReader = udpChannel.Reader;
+                udpSenderTask = Task.Factory.StartNew(async () =>
+                {
+                    try { Thread.CurrentThread.Priority = ThreadPriority.Highest; } catch { }
+                    try
+                    {
+                        await foreach (var f in chReader.ReadAllAsync(token))
+                        {
+                            udpVideoSink(f.Data, f.Flags, f.PtsUs);
+                        }
+                    }
+                    catch { }
+                }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+            }
+
             writer.WriteStreamConfig(isHevc ? "hevc" : "h264", outW, outH, fps);
 
             encoder!.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
@@ -222,13 +300,103 @@ public sealed class DxgiMfRunner
             byte[]? lastConfig = null;
             var startTicks = Stopwatch.GetTimestamp();
             long frameDurationHns = 10_000_000L / fps;
-            int frameIntervalMs = Math.Max(4, 1000 / fps);
+            double frameIntervalTicks = Stopwatch.Frequency / (double)fps;
+
+            // Estado do frame-pacing group (inspirado diretamente em display_base.cpp do Sunshine)
+            long pacingGroupStartTicks = 0;
+            long pacingGroupFrames = 0;
             bool hasFirstFrame = false;
-            var nextTickSw = Stopwatch.StartNew();
             long frameIndex = 0;
+            long lastEncodedTicks = 0;
 
             var eventGen = isAsync ? encoder.QueryInterfaceOrNull<IMFMediaEventGenerator>() : null;
             var codecApi = QueryCodecApi(encoder);
+
+            bool CaptureNextIntoRing(out int slotIdx)
+            {
+                slotIdx = (int)(frameIndex % RING_SIZE);
+                bool gotNewFrame = false;
+
+                // Se estamos num grupo de movimento ativo, espera até o instante exato do próximo frame e faz AcquireNextFrame(0ms)
+                if (pacingGroupStartTicks > 0)
+                {
+                    long targetTicks = pacingGroupStartTicks + (long)(pacingGroupFrames * frameIntervalTicks);
+                    long now = Stopwatch.GetTimestamp();
+                    long remainTicks = targetTicks - now;
+                    if (remainTicks > 0)
+                    {
+                        double remainMs = remainTicks * 1000.0 / Stopwatch.Frequency;
+                        if (remainMs >= 1.5)
+                        {
+                            token.WaitHandle.WaitOne((int)(remainMs - 0.5));
+                        }
+                        if (token.IsCancellationRequested || isRestartRequested()) return false;
+                    }
+                    else
+                    {
+                        // Passou do prazo: reinicia grupo de pacing
+                        pacingGroupStartTicks = 0;
+                        pacingGroupFrames = 0;
+                    }
+
+                    if (pacingGroupStartTicks > 0)
+                    {
+                        var st = TryAcquireFrame(duplication, d3dContext, bgraTex, 0);
+                        if (st == AcquireStatus.Ok)
+                        {
+                            hasFirstFrame = true;
+                            gotNewFrame = true;
+                            pacingGroupFrames++;
+                        }
+                        else if (st == AcquireStatus.AccessLost)
+                        {
+                            throw new InvalidOperationException("DXGI_ERROR_ACCESS_LOST");
+                        }
+                        else
+                        {
+                            pacingGroupStartTicks = 0;
+                            pacingGroupFrames = 0;
+                        }
+                    }
+                }
+
+                // Se não houve quadro no grupo de pacing (ou tela parada), aguarda evento real da GPU até 80ms!
+                if (!gotNewFrame)
+                {
+                    var st = TryAcquireFrame(duplication, d3dContext, bgraTex, 80);
+                    if (st == AcquireStatus.Ok)
+                    {
+                        hasFirstFrame = true;
+                        gotNewFrame = true;
+                        pacingGroupStartTicks = Stopwatch.GetTimestamp();
+                        pacingGroupFrames = 1;
+                    }
+                    else if (st == AcquireStatus.AccessLost)
+                    {
+                        throw new InvalidOperationException("DXGI_ERROR_ACCESS_LOST");
+                    }
+                    else
+                    {
+                        // Tela 100% estática: só re-envia 1 refresh a cada 500ms ou se o tablet pediu IDR
+                        long now = Stopwatch.GetTimestamp();
+                        double sinceLastMs = (now - lastEncodedTicks) * 1000.0 / Stopwatch.Frequency;
+                        if (!hasFirstFrame || (!_forceIdrPending && sinceLastMs < 500.0))
+                        {
+                            return false;
+                        }
+                    }
+                }
+
+                var stream = new VideoProcessorStream
+                {
+                    Enable = true,
+                    InputSurface = vpInView
+                };
+                videoContext.VideoProcessorBlt(vp, vpOutViews[slotIdx]!, 0, 1, [stream]);
+                d3dContext.Flush();
+                lastEncodedTicks = Stopwatch.GetTimestamp();
+                return true;
+            }
 
             try
             {
@@ -236,16 +404,23 @@ public sealed class DxgiMfRunner
                 {
                     while (!token.IsCancellationRequested && !isRestartRequested())
                     {
+                        if (!factory.IsCurrent)
+                            throw new InvalidOperationException("DXGI_FACTORY_NOT_CURRENT");
+
                         var ev = eventGen.GetEvent(0);
                         try
                         {
                             var evType = ev.EventType;
                             if (evType == MediaEventTypes.TransformNeedInput)
                             {
-                                PaceFrame(nextTickSw, frameIntervalMs, token);
+                                // Aguarda até haver quadro novo (ou refresh periódico / IDR) sem desperdiçar banda!
+                                int slotIdx = 0;
+                                while (!token.IsCancellationRequested && !isRestartRequested())
+                                {
+                                    if (CaptureNextIntoRing(out slotIdx)) break;
+                                }
                                 if (token.IsCancellationRequested || isRestartRequested()) break;
 
-                                AcquireAndConvertFrame(duplication, d3dContext, videoContext, vp, vpInView, vpOutView, bgraTex, ref hasFirstFrame, frameIntervalMs);
                                 if (_forceIdrPending && codecApi != null)
                                 {
                                     _forceIdrPending = false;
@@ -253,11 +428,11 @@ public sealed class DxgiMfRunner
                                 }
 
                                 long sampleTimeHns = frameIndex++ * frameDurationHns;
-                                SubmitD3D11Sample(encoder, nv12Tex, sampleTimeHns, frameDurationHns);
+                                SubmitD3D11Sample(encoder, nv12Ring[slotIdx]!, sampleTimeHns, frameDurationHns);
                             }
                             else if (evType == MediaEventTypes.TransformHaveOutput)
                             {
-                                DrainOutputSample(encoder, splitter, aus, writer, udpVideoSink, codecFlag, startTicks, ref lastConfig);
+                                DrainOutputSample(encoder, splitter, aus, writer, udpChannel?.Writer, codecFlag, startTicks, ref lastConfig);
                             }
                         }
                         finally
@@ -268,13 +443,14 @@ public sealed class DxgiMfRunner
                 }
                 else
                 {
-                    // Loop síncrono (MFT síncrono)
                     while (!token.IsCancellationRequested && !isRestartRequested())
                     {
-                        PaceFrame(nextTickSw, frameIntervalMs, token);
+                        if (!factory.IsCurrent)
+                            throw new InvalidOperationException("DXGI_FACTORY_NOT_CURRENT");
+
+                        if (!CaptureNextIntoRing(out int slotIdx)) continue;
                         if (token.IsCancellationRequested || isRestartRequested()) break;
 
-                        AcquireAndConvertFrame(duplication, d3dContext, videoContext, vp, vpInView, vpOutView, bgraTex, ref hasFirstFrame, frameIntervalMs);
                         if (_forceIdrPending && codecApi != null)
                         {
                             _forceIdrPending = false;
@@ -282,13 +458,15 @@ public sealed class DxgiMfRunner
                         }
 
                         long sampleTimeHns = frameIndex++ * frameDurationHns;
-                        SubmitD3D11Sample(encoder, nv12Tex, sampleTimeHns, frameDurationHns);
-                        DrainOutputSample(encoder, splitter, aus, writer, udpVideoSink, codecFlag, startTicks, ref lastConfig);
+                        SubmitD3D11Sample(encoder, nv12Ring[slotIdx]!, sampleTimeHns, frameDurationHns);
+                        DrainOutputSample(encoder, splitter, aus, writer, udpChannel?.Writer, codecFlag, startTicks, ref lastConfig);
                     }
                 }
             }
             finally
             {
+                udpChannel?.Writer.TryComplete();
+                if (udpSenderTask != null) try { udpSenderTask.Wait(200); } catch { }
                 if (codecApi != null) try { Marshal.ReleaseComObject(codecApi); } catch { }
                 eventGen?.Dispose();
                 try { encoder.ProcessMessage(TMessageType.MessageNotifyEndOfStream, UIntPtr.Zero); } catch { }
@@ -307,6 +485,12 @@ public sealed class DxgiMfRunner
         {
             return FfmpegRunOutcome.Failed;
         }
+        catch (InvalidOperationException ex) when (ex.Message is "DXGI_ERROR_ACCESS_LOST" or "DXGI_FACTORY_NOT_CURRENT")
+        {
+            // Mudança de modo de vídeo / UAC: reinicia o pipeline DXGI limpo (como no Sunshine)
+            log("[DXGI-HW] Superfície DXGI alterada pelo Windows; reinicializando captura...");
+            return FfmpegRunOutcome.RestartRequested;
+        }
         catch (Exception ex)
         {
             if (token.IsCancellationRequested) return FfmpegRunOutcome.Stopped;
@@ -318,11 +502,14 @@ public sealed class DxgiMfRunner
         {
             encoder?.Dispose();
             dxgiManager?.Dispose();
-            vpOutView?.Dispose();
+            for (int i = 0; i < RING_SIZE; i++)
+            {
+                vpOutViews[i]?.Dispose();
+                nv12Ring[i]?.Dispose();
+            }
             vpInView?.Dispose();
             vp?.Dispose();
             vpEnum?.Dispose();
-            nv12Tex?.Dispose();
             bgraTex?.Dispose();
             videoContext?.Dispose();
             videoDevice?.Dispose();
@@ -335,15 +522,12 @@ public sealed class DxgiMfRunner
         }
     }
 
-    private static void AcquireAndConvertFrame(
+    private enum AcquireStatus { Ok, Timeout, AccessLost }
+
+    private static AcquireStatus TryAcquireFrame(
         IDXGIOutputDuplication duplication,
         ID3D11DeviceContext d3dContext,
-        ID3D11VideoContext videoContext,
-        ID3D11VideoProcessor vp,
-        ID3D11VideoProcessorInputView vpInView,
-        ID3D11VideoProcessorOutputView vpOutView,
         ID3D11Texture2D bgraTex,
-        ref bool hasFirstFrame,
         int timeoutMs)
     {
         var result = duplication.AcquireNextFrame((uint)timeoutMs, out _, out var desktopRes);
@@ -353,7 +537,7 @@ public sealed class DxgiMfRunner
             {
                 using var desktopTex = desktopRes.QueryInterface<ID3D11Texture2D>();
                 d3dContext.CopyResource(bgraTex, desktopTex);
-                hasFirstFrame = true;
+                return AcquireStatus.Ok;
             }
             finally
             {
@@ -361,20 +545,16 @@ public sealed class DxgiMfRunner
                 try { duplication.ReleaseFrame(); } catch { }
             }
         }
-        else if (result.Code != Vortice.DXGI.ResultCode.WaitTimeout.Code)
-        {
-            result.CheckError();
-        }
 
-        if (hasFirstFrame)
-        {
-            var stream = new VideoProcessorStream
-            {
-                Enable = true,
-                InputSurface = vpInView
-            };
-            videoContext.VideoProcessorBlt(vp, vpOutView, 0, 1, [stream]);
-        }
+        if (result.Code == Vortice.DXGI.ResultCode.WaitTimeout.Code)
+            return AcquireStatus.Timeout;
+
+        if (result.Code == Vortice.DXGI.ResultCode.AccessLost.Code ||
+            result.Code == Vortice.DXGI.ResultCode.AccessDenied.Code)
+            return AcquireStatus.AccessLost;
+
+        result.CheckError();
+        return AcquireStatus.Timeout;
     }
 
     private static void SubmitD3D11Sample(IMFTransform encoder, ID3D11Texture2D nv12Tex, long sampleTimeHns, long durationHns)
@@ -399,7 +579,7 @@ public sealed class DxgiMfRunner
         AnnexBSplitter splitter,
         List<AccessUnit> aus,
         LumaFrameWriter writer,
-        Action<byte[], byte, long>? udpVideoSink,
+        ChannelWriter<PendingUdpPacket>? udpQueue,
         byte codecFlag,
         long startTicks,
         ref byte[]? lastConfig)
@@ -458,8 +638,8 @@ public sealed class DxgiMfRunner
                         {
                             byte flags = codecFlag;
                             if (au.IsKeyframe) flags |= LumaFrameProtocol.FlagKeyframe;
-                            if (udpVideoSink != null)
-                                udpVideoSink(au.Data, flags, ptsUs);
+                            if (udpQueue != null)
+                                udpQueue.TryWrite(new PendingUdpPacket(au.Data, flags, ptsUs));
                             else
                                 writer.WriteFrame(LumaFrameProtocol.TypeVideoFrame, flags, au.Data, ptsUs);
                         }
@@ -557,11 +737,13 @@ public sealed class DxgiMfRunner
                                     attrs.Set(TransformAttributeKeys.TransformAsyncUnlock, 1);
                             }
                             catch { }
+                            // MF_LOW_LATENCY diretamente nos atributos do MFT
+                            try { attrs.Set(CODECAPI_AVLowLatencyMode, 1); } catch { }
                         }
                     }
 
                     try { mft.ProcessMessage(TMessageType.MessageSetD3DManager, (UIntPtr)dxgiManager.NativePointer); }
-                    catch { /* Alguns drivers aceitam mesmo sem D3DManager */ }
+                    catch { }
 
                     var codecApi = QueryCodecApi(mft);
                     if (codecApi != null)
@@ -659,7 +841,7 @@ public sealed class DxgiMfRunner
             1 => n.Contains("nvidia") || n.Contains("nvenc"),
             2 => n.Contains("intel") || n.Contains("qsv") || n.Contains("quick sync"),
             3 => n.Contains("amd") || n.Contains("amf") || n.Contains("radeon"),
-            4 => false, // usuário pediu CPU explicitamente -> deixa cair para FFmpeg x264/x265
+            4 => false,
             _ => true
         };
     }
@@ -671,17 +853,6 @@ public sealed class DxgiMfRunner
         if (n.Contains("intel") || n.Contains("qsv")) return "DXGI+QSV";
         if (n.Contains("amd") || n.Contains("amf") || n.Contains("radeon")) return "DXGI+AMF";
         return "DXGI+HW";
-    }
-
-    private static void PaceFrame(Stopwatch sw, int intervalMs, CancellationToken token)
-    {
-        long elapsed = sw.ElapsedMilliseconds;
-        int wait = intervalMs - (int)elapsed;
-        if (wait > 1)
-        {
-            token.WaitHandle.WaitOne(wait - 1);
-        }
-        sw.Restart();
     }
 
     private static ulong Pack2UInt32(uint high, uint low) => ((ulong)high << 32) | low;
