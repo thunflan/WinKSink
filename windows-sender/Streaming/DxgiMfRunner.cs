@@ -39,6 +39,8 @@ public sealed class DxgiMfRunner
     private static readonly Guid CODECAPI_AVEncMPVDefaultBPictureCount = new("8D390AAC-DC5C-4200-B57F-814D04BABAB2");
     private static readonly Guid CODECAPI_AVEncMPVGOPSize = new("95F31B26-95A4-41AA-9303-246A7FC6EEF1");
     private static readonly Guid CODECAPI_AVEncVideoForceKeyFrame = new("398C1B98-8353-475A-9EF2-8F265D260345");
+    private static readonly Guid CODECAPI_AVEncCommonQualityVsSpeed = new("98332DF8-03CD-476B-89FA-3F9E442DEC9F");
+    private static readonly Guid CODECAPI_AVEncH264CABACEnable = new("EE6CAD62-D305-4248-A50E-E1B255F7CAF8");
     private static readonly Guid IID_ID3D11Texture2D = new("6F15AAF2-D208-4E89-9AB4-489535D34F9C");
 
     private const uint MFT_ENUM_FLAG_SYNCMFT = 0x00000001;
@@ -941,7 +943,9 @@ public sealed class DxgiMfRunner
                             TrySetCodecApiUInt32(codecApi, CODECAPI_AVEncMPVDefaultBPictureCount, 0);
                             TrySetCodecApiUInt32(codecApi, CODECAPI_AVEncMPVGOPSize, (uint)gop);
                             TrySetCodecApiUInt32(codecApi, CODECAPI_AVEncCommonMeanBitRate, (uint)bitrateBps);
-                            TrySetCodecApiUInt32(codecApi, CODECAPI_AVEncCommonMaxBitRate, (uint)bitrateBps);
+                            TrySetCodecApiUInt32(codecApi, CODECAPI_AVEncCommonMaxBitRate, (uint)(bitrateBps * 3L / 2L));
+                            TrySetCodecApiUInt32(codecApi, CODECAPI_AVEncCommonQualityVsSpeed, 70);
+                            if (!isHevc) TrySetCodecApiBool(codecApi, CODECAPI_AVEncH264CABACEnable, true);
                         }
                         finally
                         {

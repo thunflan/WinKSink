@@ -40,9 +40,9 @@ class LowLatencyVideoDecoder(
 ) {
     companion object {
         private const val TAG = "LumaVideoDecoder"
-        private const val CONFIG_TIMEOUT_US = 25_000L
-        private const val KEYFRAME_TIMEOUT_US = 25_000L
-        private const val FRAME_TIMEOUT_US = 15_000L
+        private const val CONFIG_TIMEOUT_US = 35_000L
+        private const val KEYFRAME_TIMEOUT_US = 35_000L
+        private const val FRAME_TIMEOUT_US = 35_000L
         private const val OUTPUT_POLL_TIMEOUT_US = 10_000L
         private const val PACING_QUEUE_LIMIT = 2
 

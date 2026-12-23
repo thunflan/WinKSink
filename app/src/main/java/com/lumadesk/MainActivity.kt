@@ -2,9 +2,11 @@ package com.lumadesk
 
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +44,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by LumaSessionController.state.collectAsState()
             val stats by LumaSessionController.stats.collectAsState()
+
+            // Mantém a tela do tablet sempre acesa enquanto estiver conectado ao Windows
+            LaunchedEffect(state.isConnected) {
+                if (state.isConnected) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
 
             if (state.isConnected) {
                 ProjectionScreen(

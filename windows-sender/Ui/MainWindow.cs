@@ -117,7 +117,7 @@ public sealed class MainWindow : Window
 
         _heroBtn = ObsidianTheme.CreateRoundedButton(
             "Aguardando tablet...",
-            ObsidianTheme.AccentHero,
+            ObsidianTheme.AccentHeroGradient,
             ObsidianTheme.BgCanvas,
             cornerRadius: 12,
             padding: new Thickness(0, 12, 0, 12),
@@ -160,13 +160,23 @@ public sealed class MainWindow : Window
 
         _advancedPanel = BuildAdvancedPanel();
 
+        var rootWrapper = new StackPanel();
+        rootWrapper.Children.Add(new Border
+        {
+            Height = 2,
+            Background = ObsidianTheme.TopAccentLine,
+            CornerRadius = new CornerRadius(14, 14, 0, 0)
+        });
+        rootWrapper.Children.Add(BuildRootLayout());
+
         var outerBorder = new Border
         {
             Background = ObsidianTheme.BgCanvas,
             BorderBrush = ObsidianTheme.BorderSubtle,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
-            Child = BuildRootLayout()
+            ClipToBounds = true,
+            Child = rootWrapper
         };
         Content = outerBorder;
 
@@ -220,7 +230,7 @@ public sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
             {
-                Text = "Zero ADM",
+                Text = "v1.0 • Zero-ADM",
                 FontSize = 10,
                 FontWeight = FontWeights.Medium,
                 Foreground = ObsidianTheme.TextMuted
@@ -729,7 +739,7 @@ public sealed class MainWindow : Window
             {
                 _heroBtn.Content = "Conectar agora";
                 _heroBtn.IsEnabled = true;
-                _heroBtn.Background = ObsidianTheme.AccentHero;
+                _heroBtn.Background = ObsidianTheme.AccentHeroGradient;
                 _heroBtn.Foreground = ObsidianTheme.BgCanvas;
             }
         }
@@ -745,7 +755,7 @@ public sealed class MainWindow : Window
                 bool hasTyped = LumaDesk.Protocol.HostPortParser.TryParse(typed, _settings.Port, out var parsedHost, out _);
                 _heroBtn.Content = hasTyped ? $"Conectar em {parsedHost}" : "Procurando tablet...";
                 _heroBtn.IsEnabled = hasTyped;
-                _heroBtn.Background = hasTyped ? ObsidianTheme.AccentHero : ObsidianTheme.BgElevated;
+                _heroBtn.Background = hasTyped ? ObsidianTheme.AccentHeroGradient : ObsidianTheme.BgElevated;
                 _heroBtn.Foreground = hasTyped ? ObsidianTheme.BgCanvas : ObsidianTheme.TextSecondary;
             }
         }

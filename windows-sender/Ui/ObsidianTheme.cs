@@ -31,6 +31,13 @@ public static class ObsidianTheme
     public static readonly SolidColorBrush AccentSoft = Freeze(new(Color.FromArgb(0x28, 0x38, 0xBD, 0xF8)));
     public static readonly SolidColorBrush AccentHero = Freeze(new(AccentHeroColor));
     public static readonly SolidColorBrush AccentHeroHover = Freeze(new(AccentHeroHoverColor));
+    public static readonly LinearGradientBrush AccentHeroGradient = FreezeGradient(
+        Color.FromRgb(0x38, 0xBD, 0xF8),
+        Color.FromRgb(0x02, 0x84, 0xC7));
+    public static readonly LinearGradientBrush TopAccentLine = FreezeGradient(
+        Color.FromArgb(0x00, 0x38, 0xBD, 0xF8),
+        Color.FromArgb(0x90, 0x38, 0xBD, 0xF8),
+        Color.FromArgb(0x00, 0x0E, 0xA5, 0xE9));
     public static readonly SolidColorBrush Success = Freeze(new(SuccessColor));
     public static readonly SolidColorBrush SuccessSoft = Freeze(new(Color.FromArgb(0x26, 0x34, 0xD3, 0x99)));
     public static readonly SolidColorBrush Warning = Freeze(new(WarningColor));
@@ -44,6 +51,16 @@ public static class ObsidianTheme
     {
         b.Freeze();
         return b;
+    }
+
+    private static LinearGradientBrush FreezeGradient(params Color[] colors)
+    {
+        var g = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
+        double step = colors.Length > 1 ? 1.0 / (colors.Length - 1) : 1.0;
+        for (int i = 0; i < colors.Length; i++)
+            g.GradientStops.Add(new GradientStop(colors[i], i * step));
+        g.Freeze();
+        return g;
     }
 
     public static Border CreateCard(UIElement child, Thickness? padding = null) => new()

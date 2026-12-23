@@ -167,6 +167,7 @@ fun ProjectionScreen(
                         )
                         isFocusable = true
                         isFocusableInTouchMode = true
+                        keepScreenOn = true
                         requestFocus()
 
                         holder.addCallback(object : SurfaceHolder.Callback {

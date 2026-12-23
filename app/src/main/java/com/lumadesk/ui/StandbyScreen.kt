@@ -39,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,6 +75,15 @@ fun StandbyScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianColors.BgCanvas)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        ObsidianColors.Accent.copy(alpha = 0.08f),
+                        Color.Transparent
+                    ),
+                    radius = 900f
+                )
+            )
             .padding(horizontal = 36.dp, vertical = 24.dp)
     ) {
         // Barra superior minimalista
@@ -107,7 +118,22 @@ fun StandbyScreen(
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.3).sp
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(ObsidianColors.BgElevated)
+                        .border(1.dp, ObsidianColors.BorderSubtle, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "v1.0 • Zero-ADM",
+                        color = ObsidianColors.TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 StatusPill(
                     text = if (state.isListening) "Pronto" else "Pausado",
                     active = state.isListening
@@ -136,10 +162,27 @@ fun StandbyScreen(
                 color = ObsidianColors.BgSurface,
                 border = BorderStroke(1.dp, ObsidianColors.BorderSubtle)
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 26.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        ObsidianColors.Accent.copy(alpha = 0.75f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 28.dp, vertical = 26.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
                     Text(
                         text = if (state.isListening) "Aguardando LumaDesk no Windows" else "Receptor pausado",
                         color = ObsidianColors.TextPrimary,
@@ -285,6 +328,7 @@ fun StandbyScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

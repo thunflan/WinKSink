@@ -1,49 +1,106 @@
-# LumaDesk — Monitor Estendido Minimalista (100% Zero ADM no Windows)
+# LumaDesk
 
-Transforme seu tablet Android em um **2º monitor estendido** com cores reais, **toque nativo do Windows**, **caneta stylus (Windows Ink)**, **teclado físico ABNT2** e **áudio WASAPI** — sem privilégios de Administrador, sem instalar drivers e sem prompts de firewall no Windows.
+**Transforme seu tablet Android em um 2º monitor estendido de ultra-baixa latência para Windows — 100% Zero-ADM.**
+
+> *Turn your Android tablet into an ultra-low-latency extended second monitor for Windows — 100% Zero-Admin (no UAC, no drivers, no firewall prompts).*
+
+[![Windows Build](https://github.com/thunflan/WinKSink/actions/workflows/windows-sender-build.yml/badge.svg)](https://github.com/thunflan/WinKSink/actions/workflows/windows-sender-build.yml)
+[![Android Build](https://github.com/thunflan/WinKSink/actions/workflows/android-build.yml/badge.svg)](https://github.com/thunflan/WinKSink/actions/workflows/android-build.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22D3EE.svg)](LICENSE)
+
+---
+
+## Por que o LumaDesk?
+
+A maioria das soluções de 2º monitor exige privilégios de Administrador no Windows para instalar drivers virtuais (`IddCx`), serviços do sistema ou regras de firewall — o que impede o uso em notebooks corporativos.
+
+O **LumaDesk** inverte a arquitetura: o **tablet Android atua como servidor** e o **Windows apenas inicia conexões de saída** (`asInvoker`), rodando como um executável portátil **100% Zero-ADM**, com captura e codificação nativa direto na GPU.
 
 ---
 
 ## Principais Recursos
 
-- **100% Zero ADM no Windows:** manifest `asInvoker` + `PerMonitorV2` (coordenadas físicas corretas mesmo com escala 125%/150%), apenas conexões de saída (sem abrir portas servidoras no PC).
-- **Auto-descoberta sem digitar IP:** encontra automaticamente o tablet priorizando **Cabo USB-C (Ancoragem USB / RNDIS / NCM)** → **USB-C ADB** → **Wi-Fi Local**, com **auto-conexão** e **reconexão contínua**.
-- **Estabilidade Blindada (`LumaFrame v1`):**
-  - Framing binário de 16 bytes em TCP `:9000` separando `STREAM_CONFIG`, `VIDEO_CONFIG` (`SPS/PPS/VPS`), `VIDEO_FRAME` (Access Units completas), `AUDIO_PCM` e `HEARTBEAT`.
-  - Leitura assíncrona contínua do `StandardError` do `ffmpeg.exe` (elimina congelamentos por pipe cheio no Windows).
-  - Fallback automático de captura (`gfxcapture` → `ddagrab` DXGI → `gdigrab` GDI) e de encoder (`NVENC`/`QSV`/`AMF` → `libx264`/`libx265`).
-  - **Foreground Service no Android:** mantém a sessão viva mesmo ao alternar rapidamente de aplicativo no tablet.
-- **Vídeo H.264 & HEVC (H.265 opcional):** `MediaCodec` zero-copy com `KEY_LOW_LATENCY`, recovery automático via `IDR` e escolha entre **Manter Proporção Original** (letterbox sem distorcer) ou **Preencher Tela**.
-- **Controles Nativos Zero ADM (`TCP :9001`):**
-  - **Toque Multi-Touch (`PT_TOUCH`)** até 10 dedos + modo alternativo **Trackpad** (1 dedo cursor, 2 dedos scroll/clique direito).
+- **100% Zero-ADM no Windows:** executável portátil `LumaDesk.exe` (`asInvoker` + `PerMonitorV2` DPI aware), sem instalador, sem driver e sem alerta de firewall.
+- **Motor Nativo GPU Zero-Copy (`DXGI-HW`):**
+  - Captura de tela orientada a eventos via **DXGI Desktop Duplication** (`IDXGIOutputDuplication`), composição nativa do cursor de hardware do Windows e conversão `BGRA → NV12` na GPU com **ring buffer de 3 texturas**.
+  - Codificação por hardware via **Media Foundation** (`Intel Quick Sync`, `NVIDIA NVENC`, `AMD AMF`) em **HEVC (H.265)** ou **H.264**, com `MF_LOW_LATENCY`, suporte a **1080p@60 / 90 / 120 FPS** e fallback automático para **FFmpeg** se o encoder nativo falhar.
+- **Decodificação Ultra-Rápida no Android:**
+  - `MediaCodec` zero-copy com seleção priorizada de decoders de baixa latência (`c2.qti.*.low_latency`, etc.), `Surface.setFrameRate` e tela mantida sempre acesa enquanto conectado (`FLAG_KEEP_SCREEN_ON`).
+- **Rede Resiliente (Padrão Sunshine `47989` / `47997–47999`):**
+  - Auto-descoberta priorizando **Cabo USB-C (Ancoragem USB / RNDIS)** → **USB-C ADB** → **Wi-Fi Local**.
+  - Transporte inteligente **Auto**: testa **UDP + XOR FEC (`:47998`)** em tempo real e mantém fallback transparente em **TCP (`:47989`)** a 60 FPS caso o roteador ou firewall corporativo bloqueie UDP.
+- **Entrada Nativa Completa (`:47999`):**
+  - **Multi-Touch (`PT_TOUCH`)** até 10 dedos + modo **Trackpad** (1 dedo cursor, 2 dedos scroll e clique direito).
   - **Caneta Stylus (`PT_PEN` / Windows Ink):** pressão real (`0–1024`), inclinação (`tilt`), hover, botão lateral, borracha e rejeição de palma.
-  - **Teclado físico (capa teclado Lenovo / Bluetooth):** `ScanCode` + caracteres acentuados ABNT2 (`ç`, `ã`, `é`) via `KEYEVENTF_UNICODE` + barra opcional de atalhos rápidos (`Win`, `Alt+Tab`, `Esc`, `Ctrl+Z/C/V`).
-- **Áudio WASAPI Loopback (Zero ADM, sem VB-CABLE):** toggle rápido no PC e no tablet (48 kHz estéreo via `AudioTrack`), com seletor de saída de áudio nos ajustes avançados.
-- **Visual *Dark Obsidian* Minimalista:** card compacto WPF no Windows (minimiza discretamente para a **System Tray**) e tela 100% limpa no Android (a pílula some após 3s e o painel abre na alça discreta da borda direita, sem bloquear o `X` das janelas do Windows).
+  - **Teclado físico (ABNT2 / Bluetooth / capa teclado):** `ScanCode` + acentuação via `KEYEVENTF_UNICODE` + barra opcional de atalhos (`Win`, `Alt+Tab`, `Esc`, `Ctrl+Z/C/V`).
+- **Áudio WASAPI Loopback (Zero-ADM):** streaming de áudio 48 kHz estéreo direto do Windows para o tablet, com seletor de dispositivo de saída e controle de volume/mute nos dois lados.
+- **Visual *Dark Obsidian* Minimalista:** interface limpa e discreta no Windows (com minimização para a bandeja) e no Android (controles ocultos automaticamente durante o uso + painel lateral de diagnóstico em tempo real).
 
 ---
 
-## Como Usar (Zero ADM)
+## Como Baixar e Usar
 
-### 1. Pelo Cabo USB-C (Recomendado — sem ADB)
-1. Conecte o tablet ao notebook com o cabo **USB-C**.
+### 1. Download (Builds Automáticos)
+Acesse a aba [**Actions**](https://github.com/thunflan/WinKSink/actions) deste repositório e baixe os artefatos mais recentes:
+- **Windows:** `LumaDesk-portable-win64` (`LumaDesk.exe` portátil — não precisa instalar)
+- **Android:** `LumaDesk-debug-apk` (`LumaDesk.apk`)
+
+### 2. Conexão via Cabo USB-C (Recomendado — menor latência, sem ADB)
+1. Conecte o tablet ao computador com um cabo **USB-C**.
 2. No tablet, ative **Configurações → Rede → Ancoragem USB (USB Tethering)**.
-3. Abra o **LumaDesk** no tablet e execute **`LumaDesk.exe`** no Windows — o tablet é detectado automaticamente com badge **`USB-C`**.
+3. Abra o **LumaDesk** no tablet e execute o **`LumaDesk.exe`** no Windows.
+4. O tablet aparecerá automaticamente com o selo **`USB-C`** — clique em **Conectar agora**.
 
-*(Se preferir **USB-C via ADB**, basta ativar a Depuração USB no tablet e ter `adb.exe` no PATH ou na mesma pasta: o LumaDesk configura `adb forward` automaticamente.)*
+*(Também funciona automaticamente na mesma rede **Wi-Fi** ou via **IP manual**.)*
 
-### 2. Dica para Criar o 2º Monitor em Notebook Corporativo (Sem ADM)
-Como instalar drivers virtuais (`IddCx`) exige Administrador, use um **plug HDMI Dummy** (ou adaptador USB-C → HDMI Dummy). O Windows reconhece como monitor físico real sem nenhum driver e sem UAC.
-- **Dica de Áudio:** selecione a saída de áudio do plug HDMI Dummy nos ajustes avançados do LumaDesk (`⚙ → Saída de áudio`) para transmitir o som somente no tablet e deixar o notebook mudo.
-
----
-
-## Atalhos no Tablet
-- **Alça lateral direita** (meio da tela) ou **`Ctrl + Alt + M`**: abre/fecha o painel rápido.
-- **Botão Voltar**: alterna o painel rápido durante a projeção.
+### 3. Dica para 2º Monitor Real sem ADM (Notebooks Corporativos)
+Como drivers de monitor virtual exigem Administrador, conecte um **plug HDMI Dummy** (ou adaptador USB-C → HDMI Dummy) no notebook. O Windows reconhece um segundo monitor físico nativo sem instalar nada.
+- **Dica de Áudio:** selecione a saída de áudio do plug HDMI Dummy em `⚙ → Saída de áudio` no LumaDesk para ouvir o som apenas no tablet.
 
 ---
 
-## Builds Automáticos (GitHub Actions)
-- **Android APK:** [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml) → artefato **`LumaDesk-debug-apk`**
-- **Windows Portátil (`LumaDesk.exe` + `ffmpeg.exe`):** [`.github/workflows/windows-sender-build.yml`](.github/workflows/windows-sender-build.yml) → artefato **`LumaDesk-portable-win64`**
+## Compilando a partir do Código-Fonte
+
+### Windows Sender (.NET 8 / WPF)
+```bash
+dotnet test windows-sender/tests/LumaDesk.Tests.csproj -c Release
+dotnet publish windows-sender/LumaDesk.csproj -c Release -r win-x64 --self-contained true -o publish/
+```
+
+### Android Receiver (Kotlin / Jetpack Compose)
+```bash
+./gradlew assembleDebug
+```
+
+---
+
+## Arquitetura de Portas
+
+| Porta | Protocolo | Função |
+| --- | --- | --- |
+| `47989` | TCP | Canal de mídia (`LumaFrame v1`: configuração, SPS/PPS/VPS, Keyframes IDR, fallback de vídeo e áudio PCM) |
+| `47997` | UDP | Auto-descoberta LAN/USB-C |
+| `47998` | UDP | Vídeo P-frames com correção de erros **XOR FEC** |
+| `47999` | TCP | Controle bidirecional, sincronização de ajustes ao vivo, toque, caneta e teclado |
+
+---
+
+## Créditos, Referências e Licenças
+
+O **LumaDesk** é licenciado sob a [**Licença MIT**](LICENSE).
+
+Este projeto só atingiu este nível de estabilidade e baixa latência graças ao conhecimento aberto da comunidade e às excelentes bibliotecas open-source utilizadas. Confira os créditos completos e licenças em [**`THIRD_PARTY_NOTICES.md`**](THIRD_PARTY_NOTICES.md):
+
+- **[Sunshine](https://github.com/LizardByte/Sunshine)** *(GPL-3.0)* — Referência arquitetural para captura DXGI Desktop Duplication orientada a eventos, pipeline GPU zero-copy NV12 com Media Foundation e padronização de portas.
+- **[Moonlight Android](https://github.com/moonlight-stream/moonlight-android)** *(GPL-3.0)* — Referência arquitetural para seleção de decoders de baixa latência (`MediaCodec`/Codec2), frame pacing com `Choreographer` e vídeo UDP + FEC.
+- **[spacedesk](https://www.spacedesk.net/)** — Referência de experiência de monitor estendido, fallback resiliente TCP e tolerância de reconexão em oscilações de rede.
+- **[Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows)** *(MIT)* — Bindings .NET para Direct3D 11, DXGI e Media Foundation.
+- **[NAudio](https://github.com/naudio/NAudio)** *(MIT)* — Captura de áudio Windows WASAPI Loopback.
+- **[FFmpeg](https://ffmpeg.org/)** *(LGPL/GPL)* — Motor opcional de fallback para captura/codificação.
+- **[Jetpack Compose / AndroidX](https://developer.android.com/jetpack/compose)** *(Apache-2.0)* e **[Kotlin Coroutines](https://github.com/JetBrains/kotlin)** *(Apache-2.0)* — Base do aplicativo Android.
+
+---
+
+## Contribuindo
+
+Issues, sugestões e Pull Requests são muito bem-vindos! Se o LumaDesk ajudou você a transformar seu tablet em um 2º monitor sem precisar de permissão de administrador, considere deixar uma estrela no repositório.
