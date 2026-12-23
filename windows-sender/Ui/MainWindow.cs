@@ -29,7 +29,6 @@ public sealed class MainWindow : Window
     private readonly TrayController _tray;
 
     private List<MonitorTarget> _monitors = [];
-    private List<TabletEndpoint> _discovered = [];
     private List<AudioDeviceOption> _audioDevices = [];
     private TabletEndpoint? _selectedTablet;
     private bool _userManuallyDisconnected;
@@ -681,7 +680,6 @@ public sealed class MainWindow : Window
 
     private void OnDevicesUpdated(List<TabletEndpoint> devices)
     {
-        _discovered = devices;
         if (devices.Count > 0)
         {
             var best = devices[0];

@@ -49,6 +49,8 @@ public sealed class DxgiMfRunner
 
     private const uint ES_CONTINUOUS = 0x80000000;
     private const uint ES_DISPLAY_REQUIRED = 0x00000002;
+    private const uint CURSOR_SHOWING = 0x00000001;
+    private const uint DI_NORMAL = 0x0003;
 
     [DllImport("winmm.dll")]
     private static extern uint timeBeginPeriod(uint uPeriod);
@@ -58,6 +60,43 @@ public sealed class DxgiMfRunner
 
     [DllImport("kernel32.dll")]
     private static extern uint SetThreadExecutionState(uint esFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorInfo(ref CURSORINFO pci);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+
+    [DllImport("user32.dll")]
+    private static extern bool DrawIconEx(
+        IntPtr hdc, int xLeft, int yTop, IntPtr hIcon,
+        int cxWidth, int cyHeight, uint istepIfAniCur,
+        IntPtr hbrFlickerFreeDraw, uint diFlags);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO
+    {
+        public int cbSize;
+        public uint flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ICONINFO
+    {
+        public bool fIcon;
+        public int xHotspot;
+        public int yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
 
     private readonly record struct PendingUdpPacket(byte[] Data, byte Flags, long PtsUs);
 
@@ -145,7 +184,9 @@ public sealed class DxgiMfRunner
         ID3D11VideoContext? videoContext = null;
         ID3D11VideoProcessorEnumerator? vpEnum = null;
         ID3D11VideoProcessor? vp = null;
+        ID3D11Texture2D? bgraCleanTex = null;
         ID3D11Texture2D? bgraTex = null;
+        bool gdiCursorEnabled = false;
         ID3D11VideoProcessorInputView? vpInView = null;
         var nv12Ring = new ID3D11Texture2D?[RING_SIZE];
         var vpOutViews = new ID3D11VideoProcessorOutputView?[RING_SIZE];
@@ -198,7 +239,7 @@ public sealed class DxgiMfRunner
                 return FfmpegRunOutcome.Failed;
             }
 
-            bgraTex = d3dDevice.CreateTexture2D(new Texture2DDescription
+            bgraCleanTex = d3dDevice.CreateTexture2D(new Texture2DDescription
             {
                 Width = (uint)srcW,
                 Height = (uint)srcH,
@@ -207,8 +248,40 @@ public sealed class DxgiMfRunner
                 Format = Format.B8G8R8A8_UNorm,
                 SampleDescription = new SampleDescription(1, 0),
                 Usage = ResourceUsage.Default,
-                BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource
+                BindFlags = BindFlags.ShaderResource
             });
+
+            try
+            {
+                bgraTex = d3dDevice.CreateTexture2D(new Texture2DDescription
+                {
+                    Width = (uint)srcW,
+                    Height = (uint)srcH,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = Format.B8G8R8A8_UNorm,
+                    SampleDescription = new SampleDescription(1, 0),
+                    Usage = ResourceUsage.Default,
+                    BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+                    MiscFlags = ResourceOptionFlags.GdiCompatible
+                });
+                gdiCursorEnabled = true;
+            }
+            catch
+            {
+                bgraTex = d3dDevice.CreateTexture2D(new Texture2DDescription
+                {
+                    Width = (uint)srcW,
+                    Height = (uint)srcH,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = Format.B8G8R8A8_UNorm,
+                    SampleDescription = new SampleDescription(1, 0),
+                    Usage = ResourceUsage.Default,
+                    BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource
+                });
+                gdiCursorEnabled = false;
+            }
 
             var contentDesc = new VideoProcessorContentDescription
             {
@@ -310,10 +383,10 @@ public sealed class DxgiMfRunner
             long pacingGroupStartTicks = 0;
             long pacingGroupFrames = 0;
             bool hasFirstFrame = false;
+            bool hwCursorVisible = true;
             long frameIndex = 0;
             long lastEncodedTicks = 0;
             long encodedFramesCount = 0;
-            long lastStatsLogTicks = Stopwatch.GetTimestamp();
 
             var eventGen = isAsync ? encoder.QueryInterfaceOrNull<IMFMediaEventGenerator>() : null;
             var codecApi = QueryCodecApi(encoder);
@@ -346,7 +419,7 @@ public sealed class DxgiMfRunner
 
                     if (pacingGroupStartTicks > 0)
                     {
-                        var st = TryAcquireFrame(duplication, d3dContext, bgraTex, 0);
+                        var st = TryAcquireFrame(duplication, d3dContext, bgraCleanTex, 0, ref hwCursorVisible);
                         if (st == AcquireStatus.Ok)
                         {
                             hasFirstFrame = true;
@@ -368,7 +441,7 @@ public sealed class DxgiMfRunner
                 // Se não houve quadro no grupo de pacing (ou tela parada), aguarda evento real da GPU até 80ms!
                 if (!gotNewFrame)
                 {
-                    var st = TryAcquireFrame(duplication, d3dContext, bgraTex, 80);
+                    var st = TryAcquireFrame(duplication, d3dContext, bgraCleanTex, 80, ref hwCursorVisible);
                     if (st == AcquireStatus.Ok)
                     {
                         hasFirstFrame = true;
@@ -399,6 +472,12 @@ public sealed class DxgiMfRunner
                             throw new InvalidOperationException("DXGI_NO_INITIAL_FRAME");
                         }
                     }
+                }
+
+                d3dContext.CopyResource(bgraTex, bgraCleanTex);
+                if (gdiCursorEnabled && hwCursorVisible)
+                {
+                    DrawHardwareCursor(bgraTex, spec.Monitor);
                 }
 
                 var stream = new VideoProcessorStream
@@ -482,11 +561,6 @@ public sealed class DxgiMfRunner
                         {
                             log("[DXGI-HW] 0 quadros codificados em 2,5s — alternando automaticamente para FFmpeg.");
                             return FfmpegRunOutcome.Failed;
-                        }
-                        if (encodedFramesCount > 0 && (nowTicks - lastStatsLogTicks) * 1000.0 / Stopwatch.Frequency >= 5000.0)
-                        {
-                            lastStatsLogTicks = nowTicks;
-                            log($"[DXGI-HW] Ativo • {encodedFramesCount} quadros enviados ({modeTag})");
                         }
                     }
                 }
@@ -575,6 +649,7 @@ public sealed class DxgiMfRunner
             vp?.Dispose();
             vpEnum?.Dispose();
             bgraTex?.Dispose();
+            bgraCleanTex?.Dispose();
             videoContext?.Dispose();
             videoDevice?.Dispose();
             duplication?.Dispose();
@@ -591,16 +666,21 @@ public sealed class DxgiMfRunner
     private static AcquireStatus TryAcquireFrame(
         IDXGIOutputDuplication duplication,
         ID3D11DeviceContext d3dContext,
-        ID3D11Texture2D bgraTex,
-        int timeoutMs)
+        ID3D11Texture2D bgraCleanTex,
+        int timeoutMs,
+        ref bool hwCursorVisible)
     {
-        var result = duplication.AcquireNextFrame((uint)timeoutMs, out _, out var desktopRes);
+        var result = duplication.AcquireNextFrame((uint)timeoutMs, out var frameInfo, out var desktopRes);
         if (result.Success && desktopRes != null)
         {
             try
             {
+                if (frameInfo.LastMouseUpdateTime != 0)
+                {
+                    hwCursorVisible = frameInfo.PointerPosition.Visible;
+                }
                 using var desktopTex = desktopRes.QueryInterface<ID3D11Texture2D>();
-                d3dContext.CopyResource(bgraTex, desktopTex);
+                d3dContext.CopyResource(bgraCleanTex, desktopTex);
                 return AcquireStatus.Ok;
             }
             finally
@@ -619,6 +699,43 @@ public sealed class DxgiMfRunner
 
         result.CheckError();
         return AcquireStatus.Timeout;
+    }
+
+    private static void DrawHardwareCursor(ID3D11Texture2D bgraTex, MonitorTarget monitor)
+    {
+        try
+        {
+            var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+            if (!GetCursorInfo(ref ci) || (ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero)
+                return;
+
+            int relX = ci.ptScreenPos.X - monitor.X;
+            int relY = ci.ptScreenPos.Y - monitor.Y;
+            if (relX < -64 || relY < -64 || relX >= monitor.Width + 64 || relY >= monitor.Height + 64)
+                return;
+
+            int hotX = 0, hotY = 0;
+            if (GetIconInfo(ci.hCursor, out var ii))
+            {
+                hotX = ii.xHotspot;
+                hotY = ii.yHotspot;
+                if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+                if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+            }
+
+            using var surface = bgraTex.QueryInterfaceOrNull<IDXGISurface1>();
+            if (surface == null) return;
+            IntPtr hdc = surface.GetDC(false);
+            try
+            {
+                DrawIconEx(hdc, relX - hotX, relY - hotY, ci.hCursor, 0, 0, 0, IntPtr.Zero, DI_NORMAL);
+            }
+            finally
+            {
+                surface.ReleaseDC(null);
+            }
+        }
+        catch { }
     }
 
     private static void SubmitD3D11Sample(IMFTransform encoder, ID3D11Texture2D nv12Tex, long sampleTimeHns, long durationHns)

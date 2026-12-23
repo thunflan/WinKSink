@@ -38,6 +38,7 @@ object DiagLog {
     val pipeline: StateFlow<PipelineDiag> = _pipeline.asStateFlow()
 
     @Volatile private var lastUdpCounterPublishMs = 0L
+    @Volatile private var decodedCounter = 0L
 
     fun log(tag: String, msg: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
@@ -55,10 +56,12 @@ object DiagLog {
     }
 
     fun resetSession() {
+        decodedCounter = 0L
         _pipeline.value = PipelineDiag()
     }
 
     fun onTcpConnected(host: String) {
+        decodedCounter = 0L
         _pipeline.value = PipelineDiag(tcpConnected = true)
         log("TCP", "Windows conectado: $host")
     }
@@ -116,12 +119,12 @@ object DiagLog {
     }
 
     fun onFrameDecoded() {
-        val cur = _pipeline.value
-        if (cur.decodedFrames == 0L) {
+        val count = ++decodedCounter
+        if (count == 1L) {
             log("DEC", "Primeiro quadro decodificado e exibido na tela!")
         }
-        if (cur.decodedFrames < 5L || cur.decodedFrames % 60L == 0L) {
-            _pipeline.update { it.copy(decodedFrames = it.decodedFrames + 1) }
+        if (count <= 5L || count % 60L == 0L) {
+            _pipeline.update { it.copy(decodedFrames = count) }
         }
     }
 
