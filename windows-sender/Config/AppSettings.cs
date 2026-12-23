@@ -20,7 +20,8 @@ public sealed class AppSettings
     public bool MinimizeToTray { get; set; } = false;
     public int QualityIndex { get; set; } = 2; // Alta (14M / 100%)
     public int Fps { get; set; } = 60;
-    public int LatencyMode { get; set; } = 1; // 0=Zero, 1=Equilibrado (Choreographer), 2=Estável
+    public int LatencyMode { get; set; } = 0; // 0=Zero (Direto), 1=Equilibrado (Choreographer), 2=Estável
+    public int EngineMode { get; set; } = 0; // 0=Nativo DXGI+HW (Zero-ADM), 1=FFmpeg, 2=Sunshine Portátil
     public int TransportMode { get; set; } = 0; // 0=Auto (USB->TCP, Wi-Fi->UDP+FEC), 1=UDP+FEC, 2=TCP
     public string Codec { get; set; } = "h264"; // "h264" ou "hevc"
     public int CaptureMode { get; set; } = 0; // 0=Auto, 1=DXGI, 2=GDI

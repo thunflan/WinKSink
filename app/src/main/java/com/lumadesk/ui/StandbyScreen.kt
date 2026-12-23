@@ -196,7 +196,8 @@ fun StandbyScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!state.isListening) {
                             Button(
@@ -221,12 +222,28 @@ fun StandbyScreen(
                                     contentColor = ObsidianColors.TextSecondary
                                 ),
                                 border = BorderStroke(1.dp, ObsidianColors.BorderSubtle),
-                                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp)
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
                             ) {
                                 Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Pausar", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
+                        }
+
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        Button(
+                            onClick = { launchOrInstallMoonlight(ctx) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ObsidianColors.BgElevated,
+                                contentColor = ObsidianColors.Accent
+                            ),
+                            border = BorderStroke(1.dp, ObsidianColors.BorderSubtle),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Rounded.Cast, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Moonlight (Sunshine)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -240,6 +257,27 @@ fun StandbyScreen(
             fontSize = 12.sp,
             modifier = Modifier.align(Alignment.BottomCenter)
         )
+    }
+}
+
+private fun launchOrInstallMoonlight(context: android.content.Context) {
+    val pm = context.packageManager
+    val candidates = listOf("com.limelight.noir", "com.limelight")
+    for (pkg in candidates) {
+        val launch = pm.getLaunchIntentForPackage(pkg)
+        if (launch != null) {
+            launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launch)
+            return
+        }
+    }
+    try {
+        val store = android.content.Intent(
+            android.content.Intent.ACTION_VIEW,
+            android.net.Uri.parse("https://github.com/moonlight-stream/moonlight-android/releases/latest")
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(store)
+    } catch (_: Exception) {
     }
 }
 

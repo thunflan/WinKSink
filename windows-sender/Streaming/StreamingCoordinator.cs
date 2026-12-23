@@ -26,8 +26,10 @@ public sealed class StreamingCoordinator : IDisposable
 {
     private readonly AppSettings _settings;
     private readonly Win32Input _input = new();
+    private readonly DxgiMfRunner _dxgiMf = new();
     private readonly FfmpegRunner _ffmpeg = new();
     private readonly WasapiAudioStreamer _audio = new();
+    private string _activeEngineTag = "—";
 
     private CancellationTokenSource? _sessionCts;
     private CancellationTokenSource? _activeAttemptCts;
@@ -128,7 +130,7 @@ public sealed class StreamingCoordinator : IDisposable
         try
         {
             var ffmpegPath = FfmpegRunner.FindFfmpeg();
-            if (ffmpegPath == null)
+            if (ffmpegPath == null && _settings.EngineMode == 1)
             {
                 Log("ERRO: ffmpeg.exe não encontrado na pasta do LumaDesk.exe.");
                 EmitState(false, false, "ffmpeg.exe ausente", "");
@@ -184,7 +186,7 @@ public sealed class StreamingCoordinator : IDisposable
         }
     }
 
-    private async Task RunSingleConnectionAsync(string ffmpegPath, string host, int mediaPort, int controlPort, CancellationToken token)
+    private async Task RunSingleConnectionAsync(string? ffmpegPath, string host, int mediaPort, int controlPort, CancellationToken token)
     {
         using var connCts = CancellationTokenSource.CreateLinkedTokenSource(token);
         _activeAttemptCts = connCts;
@@ -289,15 +291,40 @@ public sealed class StreamingCoordinator : IDisposable
                         EncoderChoice: _settings.EncoderChoice,
                         UseUdpFec: useUdp);
 
-                    EmitCurrentConnectedState();
-                    var outcome = await _ffmpeg.RunOnceAsync(
-                        ffmpegPath,
-                        spec,
-                        writer,
-                        () => _restartRequested,
-                        Log,
-                        connToken,
-                        udpSink);
+                    FfmpegRunOutcome outcome = FfmpegRunOutcome.Failed;
+                    if (_settings.EngineMode == 0 && _settings.CaptureMode != 2 && _settings.EncoderChoice != 4)
+                    {
+                        _activeEngineTag = "DXGI-HW";
+                        EmitCurrentConnectedState();
+                        outcome = await _dxgiMf.RunOnceAsync(
+                            spec,
+                            writer,
+                            () => _restartRequested,
+                            Log,
+                            connToken,
+                            udpSink);
+                        _activeEngineTag = _dxgiMf.ActiveEncoderLabel;
+                    }
+
+                    if (outcome == FfmpegRunOutcome.Failed && !connToken.IsCancellationRequested && !_restartRequested)
+                    {
+                        if (string.IsNullOrEmpty(ffmpegPath))
+                        {
+                            Log("Motor nativo DXGI+HW falhou e ffmpeg.exe não está disponível como fallback.");
+                            break;
+                        }
+                        _activeEngineTag = "FFmpeg";
+                        EmitCurrentConnectedState();
+                        outcome = await _ffmpeg.RunOnceAsync(
+                            ffmpegPath,
+                            spec,
+                            writer,
+                            () => _restartRequested,
+                            Log,
+                            connToken,
+                            udpSink);
+                        _activeEngineTag = _ffmpeg.ActiveEncoderLabel;
+                    }
 
                     if (outcome == FfmpegRunOutcome.Stopped || outcome == FfmpegRunOutcome.Failed)
                         break;
@@ -457,8 +484,8 @@ public sealed class StreamingCoordinator : IDisposable
                 break;
 
             case "IDR":
-                // Não reinicia o processo FFmpeg (o GOP periódico entrega novo keyframe sem congelar a tela)
-                Log("Tablet solicitou resync de keyframe (aguardando próximo IDR).");
+                _dxgiMf.RequestImmediateIdr();
+                Log("Tablet solicitou keyframe (IDR instantâneo no motor nativo).");
                 break;
 
             case "PING" when parts.Length >= 2:
@@ -516,7 +543,7 @@ public sealed class StreamingCoordinator : IDisposable
     private void EmitCurrentConnectedState()
     {
         var codec = _settings.Codec.Equals("hevc", StringComparison.OrdinalIgnoreCase) ? "HEVC" : "H.264";
-        var enc = _ffmpeg.ActiveEncoderLabel;
+        var enc = _activeEngineTag != "—" ? _activeEngineTag : _ffmpeg.ActiveEncoderLabel;
         var proto = IsUdpFecEnabled() ? "UDP+FEC" : "TCP";
         var audio = _settings.AudioEnabled ? " • Áudio" : "";
         var telemetry = $"{_settings.Fps} FPS • {codec} • {enc} • {proto} ({_activeTransport}){audio}";

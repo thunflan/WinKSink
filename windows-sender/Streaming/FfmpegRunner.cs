@@ -154,7 +154,7 @@ public sealed class FfmpegRunner
                         catch { }
                     });
 
-                    var stdoutChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
+                    var stdoutChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(8)
                     {
                         FullMode = BoundedChannelFullMode.Wait,
                         SingleReader = true,
@@ -164,7 +164,7 @@ public sealed class FfmpegRunner
                     var readerTask = Task.Run(async () =>
                     {
                         var stream = proc.StandardOutput.BaseStream;
-                        var readBuf = new byte[64 * 1024];
+                        var readBuf = new byte[32 * 1024];
                         try
                         {
                             while (!token.IsCancellationRequested && !isRestartRequested())
@@ -187,8 +187,8 @@ public sealed class FfmpegRunner
                     Task? udpSenderTask = null;
                     if (spec.UseUdpFec && udpVideoSink != null)
                     {
-                        // Fila curta de 3 quadros (DropOldest): evita acúmulo de atraso sob congestionamento
-                        udpChannel = Channel.CreateBounded<PendingUdpFrame>(new BoundedChannelOptions(3)
+                        // Fila de 2 quadros (DropOldest): latência mínima absoluta em UDP
+                        udpChannel = Channel.CreateBounded<PendingUdpFrame>(new BoundedChannelOptions(2)
                         {
                             FullMode = BoundedChannelFullMode.DropOldest,
                             SingleReader = true,
@@ -218,9 +218,9 @@ public sealed class FfmpegRunner
                         byte[]? chunk = null;
                         if (!stdoutChannel.Reader.TryRead(out chunk))
                         {
-                            // Aguarda até 40 ms pelo próximo chunk antes de fazer flush (evita cortar frames grandes ao meio!)
+                            // Aguarda 12 ms pelo próximo chunk antes de fazer flush (latência ultra-baixa sem cortar quadros)
                             using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                            idleCts.CancelAfter(40);
+                            idleCts.CancelAfter(12);
                             try
                             {
                                 bool more = await stdoutChannel.Reader.WaitToReadAsync(idleCts.Token);
@@ -417,7 +417,7 @@ public sealed class FfmpegRunner
                 if (p == null) continue;
                 var outTask = p.StandardOutput.ReadToEndAsync();
                 var errTask = p.StandardError.ReadToEndAsync();
-                if (p.WaitForExit(1200) && p.ExitCode == 0)
+                if (p.WaitForExit(4000) && p.ExitCode == 0)
                 {
                     Task.WaitAll([outTask, errTask], 200);
                     return candidate;
@@ -491,21 +491,22 @@ public sealed class FfmpegRunner
         int gop = spec.UseUdpFec ? Math.Max(30, spec.Fps) : Math.Max(60, spec.Fps * 2);
         var fmt = isHevc ? "hevc" : "h264";
         var b = spec.Bitrate;
-        var buf = DoubleBitrate(b);
+        // VBV apertado (0.5x bitrate) evita acúmulo de delay no controle de taxa
+        var buf = HalfBitrate(b);
         var avcProfile = isHevc ? "" : " -profile:v high";
 
         var encoderArgs = encoder switch
         {
             "h264_nvenc" or "hevc_nvenc" =>
-                $"-c:v {encoder} -preset p2 -tune ull -zerolatency 1 -delay 0 -rc-lookahead 0 -spatial-aq 1 -forced-idr 1 -rc vbr -cq 20 -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
+                $"-c:v {encoder} -preset p1 -tune ull -zerolatency 1 -delay 0 -rc-lookahead 0 -forced-idr 1 -rc cbr -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
             "h264_qsv" or "hevc_qsv" =>
                 $"-c:v {encoder} -preset veryfast -async_depth 1 -low_delay_brc 1 -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
             "h264_amf" or "hevc_amf" =>
-                $"-c:v {encoder} -usage ultralowlatency -quality balanced -rc vbr_latency -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
+                $"-c:v {encoder} -usage ultralowlatency -quality speed -rc cbr -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}",
             "libx265" =>
                 $"-c:v libx265 -preset ultrafast -tune zerolatency -x265-params \"repeat-headers=1:bframes=0:scenecut=0:rc-lookahead=0:keyint={gop}:min-keyint={gop}\" -b:v {b} -maxrate {b} -bufsize {buf}",
             _ =>
-                $"-c:v libx264 -preset veryfast -tune zerolatency -x264-params \"sliced-threads=1:rc-lookahead=0:sync-lookahead=0:ref=1:bframes=0:scenecut=0:repeat-headers=1\" -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}"
+                $"-c:v libx264 -preset ultrafast -tune zerolatency -x264-params \"sliced-threads=1:rc-lookahead=0:sync-lookahead=0:ref=1:bframes=0:scenecut=0:repeat-headers=1\" -b:v {b} -maxrate {b} -bufsize {buf}{avcProfile} -bf 0 -g {gop}"
         };
 
         var scaleFilter = spec.ScalePercent < 100 ? $"scale={outW}:{outH}," : "";
@@ -542,12 +543,12 @@ public sealed class FfmpegRunner
         };
     }
 
-    private static string DoubleBitrate(string bitrate)
+    private static string HalfBitrate(string bitrate)
     {
         if (bitrate.EndsWith("M", StringComparison.OrdinalIgnoreCase) &&
             int.TryParse(bitrate[..^1], out var mbps))
         {
-            return $"{mbps * 2}M";
+            return $"{Math.Max(2, mbps / 2)}M";
         }
         return bitrate;
     }

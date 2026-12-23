@@ -64,19 +64,27 @@ class DiscoveryResponder(
             while (running && !sock.isClosed) {
                 val packet = DatagramPacket(recvBuf, recvBuf.size)
                 sock.receive(packet)
+                val srcAddr = packet.address
+                val srcPort = packet.port
+                if (srcAddr == null || srcPort !in 1..65535 || packet.length <= 0) continue
+
                 val msg = String(packet.data, packet.offset, packet.length, Charsets.UTF_8).trim()
                 if (msg == LumaFrameProtocol.DISCOVER_REQUEST) {
-                    val replyText = listOf(
-                        LumaFrameProtocol.DISCOVER_RESPONSE_PREFIX,
-                        deviceName,
-                        LumaFrameProtocol.DEFAULT_MEDIA_PORT.toString(),
-                        LumaFrameProtocol.DEFAULT_CONTROL_PORT.toString(),
-                        screenSizeProvider(),
-                        hevcSupported.toString()
-                    ).joinToString("|")
-                    val bytes = replyText.toByteArray(Charsets.UTF_8)
-                    val reply = DatagramPacket(bytes, bytes.size, packet.address, packet.port)
-                    sock.send(reply)
+                    try {
+                        val replyText = listOf(
+                            LumaFrameProtocol.DISCOVER_RESPONSE_PREFIX,
+                            deviceName,
+                            LumaFrameProtocol.DEFAULT_MEDIA_PORT.toString(),
+                            LumaFrameProtocol.DEFAULT_CONTROL_PORT.toString(),
+                            screenSizeProvider(),
+                            hevcSupported.toString()
+                        ).joinToString("|")
+                        val bytes = replyText.toByteArray(Charsets.UTF_8)
+                        val reply = DatagramPacket(bytes, bytes.size, srcAddr, srcPort)
+                        sock.send(reply)
+                    } catch (sendErr: Exception) {
+                        Log.w(TAG, "Ignorando erro ao responder sonda UDP ($srcAddr:$srcPort): ${sendErr.message}")
+                    }
                 }
             }
         } catch (e: Exception) {

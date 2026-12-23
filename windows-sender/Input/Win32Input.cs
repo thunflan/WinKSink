@@ -211,10 +211,44 @@ public sealed class Win32Input : IDisposable
         catch { _touchDevice = IntPtr.Zero; }
     }
 
+    private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+    private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
     public void MoveMouseAbsolute(int monX, int monY, int monW, int monH, float normX, float normY)
     {
-        int x = monX + (int)Math.Clamp(normX * monW, 0, Math.Max(0, monW - 1));
-        int y = monY + (int)Math.Clamp(normY * monH, 0, Math.Max(0, monH - 1));
+        int x = monX + (int)Math.Clamp(Math.Round(normX * Math.Max(1, monW - 1)), 0, Math.Max(0, monW - 1));
+        int y = monY + (int)Math.Clamp(Math.Round(normY * Math.Max(1, monH - 1)), 0, Math.Max(0, monH - 1));
+
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (vw > 1 && vh > 1)
+        {
+            int absX = (int)Math.Clamp(Math.Round((x - vx) * 65535.0 / (vw - 1)), 0, 65535);
+            int absY = (int)Math.Clamp(Math.Round((y - vy) * 65535.0 / (vh - 1)), 0, 65535);
+            var input = new INPUT
+            {
+                type = INPUT_MOUSE,
+                U = new InputUnion
+                {
+                    mi = new MOUSEINPUT
+                    {
+                        dx = absX,
+                        dy = absY,
+                        dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+                    }
+                }
+            };
+            if (SendInput(1, [input], Marshal.SizeOf<INPUT>()) > 0) return;
+        }
         SetCursorPos(x, y);
     }
 

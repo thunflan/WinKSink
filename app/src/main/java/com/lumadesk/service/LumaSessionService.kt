@@ -67,7 +67,7 @@ data class LumaSessionState(
     val endpoints: List<NetworkEndpoint> = emptyList(),
     val qualityIndex: Int = 2, // Alta (14M / 100%)
     val targetFps: Int = 60,
-    val latencyMode: Int = 1, // 0=Zero, 1=Equilibrado (Choreographer), 2=Estável
+    val latencyMode: Int = 0, // 0=Zero (Direto), 1=Equilibrado (Choreographer), 2=Estável
     val codec: String = "h264",
     val hevcSupported: Boolean = false,
     val audioEnabled: Boolean = false,
@@ -126,7 +126,7 @@ object LumaSessionController {
             endpoints = NetworkAddresses.listEndpoints(),
             qualityIndex = p.getInt("quality_index", 2).coerceIn(0, QUALITY_PRESETS.lastIndex),
             targetFps = p.getInt("target_fps", 60),
-            latencyMode = p.getInt("latency_mode", 1).coerceIn(0, 2),
+            latencyMode = p.getInt("latency_mode", 0).coerceIn(0, 2),
             codec = p.getString("codec", "h264") ?: "h264",
             hevcSupported = hevcOk,
             audioEnabled = savedAudio,
