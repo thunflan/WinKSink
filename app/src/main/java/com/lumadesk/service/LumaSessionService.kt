@@ -234,7 +234,8 @@ object LumaSessionController {
                 )
             },
             onBytesReceived = { bytes -> metrics.onVideoBytesReceived(bytes) },
-            onFramesDropped = { delta -> metrics.onFrameDropped(delta) }
+            onFramesDropped = { delta -> metrics.onFrameDropped(delta) },
+            onUdpVerified = { ctrl.sendUdpOk() }
         )
         udpReceiver = udp
         udpJob = s.launch { udp.start() }

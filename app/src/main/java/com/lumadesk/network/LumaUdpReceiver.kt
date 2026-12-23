@@ -16,18 +16,22 @@ class LumaUdpReceiver(
     private val port: Int = LumaUdpReassembler.DEFAULT_UDP_PORT,
     private val onVideoFrame: (frame: LumaUdpReassembler.AssembledFrame) -> Unit,
     private val onBytesReceived: (bytes: Int) -> Unit,
-    private val onFramesDropped: (delta: Long) -> Unit
+    private val onFramesDropped: (delta: Long) -> Unit,
+    private val onUdpVerified: () -> Unit = {}
 ) {
     companion object {
         private const val TAG = "LumaUdpReceiver"
+        const val UDP_PROBE_MAGIC = "LUMADESK_UDP_PROBE"
     }
 
     @Volatile private var running = false
+    @Volatile private var lastVerifyNotifyMs = 0L
     private var socket: DatagramSocket? = null
     private val reassembler = LumaUdpReassembler()
 
     fun resetReassembler() {
         reassembler.reset()
+        lastVerifyNotifyMs = 0L
     }
 
     suspend fun start() = withContext(Dispatchers.IO) {
@@ -66,8 +70,26 @@ class LumaUdpReceiver(
                     sock.receive(pkt)
                     val len = pkt.length
                     if (len <= 0) continue
+
+                    // Confirmação de entrega UDP (permite ao Windows ativar UDP+FEC só quando comprovadamente entrega!)
+                    val now = System.currentTimeMillis()
+                    if (len == UDP_PROBE_MAGIC.length &&
+                        String(buf, 0, len, Charsets.UTF_8) == UDP_PROBE_MAGIC
+                    ) {
+                        if (now - lastVerifyNotifyMs >= 1000L) {
+                            lastVerifyNotifyMs = now
+                            com.lumadesk.stats.DiagLog.log("UDP", "Sonda UDP :$port confirmada!")
+                            onUdpVerified()
+                        }
+                        continue
+                    }
+
                     onBytesReceived(len)
                     com.lumadesk.stats.DiagLog.onUdpPacket()
+                    if (now - lastVerifyNotifyMs >= 2000L) {
+                        lastVerifyNotifyMs = now
+                        onUdpVerified()
+                    }
 
                     val assembled = reassembler.onPacket(buf, len)
                     val curDropped = reassembler.droppedFramesCount

@@ -808,7 +808,15 @@ public sealed class DxgiMfRunner
                         {
                             outType.Set(MediaTypeAttributeKeys.Mpeg2Profile, 100); // H.264 High
                         }
-                        mft.SetOutputType(0, outType, 0);
+                        try
+                        {
+                            mft.SetOutputType(0, outType, 0);
+                        }
+                        catch when (!isHevc)
+                        {
+                            outType.DeleteItem(MediaTypeAttributeKeys.Mpeg2Profile);
+                            mft.SetOutputType(0, outType, 0);
+                        }
                     }
 
                     using (var inType = MediaFactory.MFCreateMediaType())

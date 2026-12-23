@@ -243,6 +243,10 @@ class ControlChannelServer(
         enqueue("IDR\n", critical = true)
     }
 
+    fun sendUdpOk() {
+        enqueue("UDPOK\n", critical = true)
+    }
+
     fun stop() {
         running = false
         connected = false

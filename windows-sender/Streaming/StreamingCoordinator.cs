@@ -34,6 +34,7 @@ public sealed class StreamingCoordinator : IDisposable
     private CancellationTokenSource? _sessionCts;
     private CancellationTokenSource? _activeAttemptCts;
     private volatile bool _restartRequested;
+    private volatile bool _udpVerified;
     private MonitorTarget? _activeMonitor;
     private LumaFrameWriter? _activeWriter;
     private StreamWriter? _controlWriter;
@@ -245,8 +246,10 @@ public sealed class StreamingCoordinator : IDisposable
             // Áudio WASAPI opcional
             UpdateAudioState();
 
-            // Loop do FFmpeg (suporta reinício limpo em trocas ao vivo sem derrubar o socket!)
+            // Loop do FFmpeg / DXGI (suporta reinício limpo em trocas ao vivo sem derrubar o socket!)
             uint udpFrameId = 0;
+            _udpVerified = false;
+            var localTcpIp = (mediaTcp.Client.LocalEndPoint as System.Net.IPEndPoint)?.Address;
             try
             {
                 do
@@ -256,27 +259,57 @@ public sealed class StreamingCoordinator : IDisposable
                     if (mon == null) throw new InvalidOperationException("Nenhum monitor disponível.");
 
                     mediaTcp.SendBufferSize = SendBufferForMode(_settings.LatencyMode);
-                    bool useUdp = IsUdpFecEnabled();
+                    bool wantUdp = IsUdpFecEnabled();
                     int udpPort = mediaPort == LumaFrameProtocol.DefaultMediaPort
                         ? LumaUdpFec.DefaultUdpPort
                         : mediaPort + 9;
-                    using var udpClient = useUdp ? CreateUdpVideoClient(host, udpPort) : null;
+                    using var udpClient = wantUdp ? CreateUdpVideoClient(localTcpIp, host, udpPort) : null;
                     Action<byte[], byte, long>? udpSink = null;
                     if (udpClient != null)
                     {
-                        Log($"Transporte de vídeo: UDP + XOR FEC (:{udpPort}, padrão Sunshine)");
+                        if (_settings.TransportMode == 1)
+                        {
+                            Log($"Transporte de vídeo: UDP + XOR FEC forçado (:{udpPort}, interface {localTcpIp})");
+                        }
+                        else
+                        {
+                            Log($"Transporte de vídeo: Auto (testando UDP :{udpPort} na interface {localTcpIp}; TCP ativo até confirmação)");
+                            // Envia sondas UDP leves até o tablet responder UDPOK no canal de controle
+                            var probeUdp = udpClient;
+                            _ = Task.Run(async () =>
+                            {
+                                var probe = Encoding.UTF8.GetBytes("LUMADESK_UDP_PROBE");
+                                for (int i = 0; i < 6 && !_udpVerified && !connToken.IsCancellationRequested; i++)
+                                {
+                                    try { probeUdp.Send(probe, probe.Length); } catch { break; }
+                                    try { await Task.Delay(500, connToken); } catch { break; }
+                                }
+                                if (!_udpVerified && !connToken.IsCancellationRequested)
+                                {
+                                    Log($"UDP :{udpPort} não respondeu em 3s (roteador/firewall bloqueou UDP) — mantendo vídeo fluido em TCP :{mediaPort}.");
+                                }
+                            }, connToken);
+                        }
+
                         udpSink = (data, flags, ptsUs) =>
                         {
-                            var packets = LumaUdpFec.PacketizeFrame(
-                                ++udpFrameId,
-                                data,
-                                flags,
-                                (uint)(ptsUs / 1000L),
-                                enableFec: true);
-                            foreach (var pkt in packets)
+                            if (_settings.TransportMode == 1 || _udpVerified)
                             {
-                                try { udpClient.Send(pkt, pkt.Length); }
-                                catch { break; }
+                                var packets = LumaUdpFec.PacketizeFrame(
+                                    ++udpFrameId,
+                                    data,
+                                    flags,
+                                    (uint)(ptsUs / 1000L),
+                                    enableFec: true);
+                                foreach (var pkt in packets)
+                                {
+                                    try { udpClient.Send(pkt, pkt.Length); }
+                                    catch { break; }
+                                }
+                            }
+                            else
+                            {
+                                writer.WriteFrame(LumaFrameProtocol.TypeVideoFrame, flags, data, ptsUs);
                             }
                         };
                     }
@@ -295,7 +328,7 @@ public sealed class StreamingCoordinator : IDisposable
                         Codec: _settings.Codec,
                         CaptureMode: _settings.CaptureMode,
                         EncoderChoice: _settings.EncoderChoice,
-                        UseUdpFec: useUdp);
+                        UseUdpFec: wantUdp);
 
                     FfmpegRunOutcome outcome = FfmpegRunOutcome.Failed;
                     if (_settings.EngineMode == 0 && _settings.CaptureMode != 2 && _settings.EncoderChoice != 4)
@@ -497,6 +530,15 @@ public sealed class StreamingCoordinator : IDisposable
                 Log("Tablet solicitou keyframe (IDR instantâneo no motor nativo).");
                 break;
 
+            case "UDPOK":
+                if (!_udpVerified)
+                {
+                    _udpVerified = true;
+                    Log("UDP :47998 confirmado pelo tablet — ativando UDP+FEC ao vivo!");
+                    EmitCurrentConnectedState();
+                }
+                break;
+
             case "PING" when parts.Length >= 2:
                 SendControlLine($"PONG {parts[1]}");
                 break;
@@ -534,11 +576,13 @@ public sealed class StreamingCoordinator : IDisposable
         _settings.TransportMode == 1 ||
         (_settings.TransportMode == 0 && !_activeTransport.Contains("USB", StringComparison.OrdinalIgnoreCase));
 
-    private static UdpClient? CreateUdpVideoClient(string host, int udpPort)
+    private static UdpClient? CreateUdpVideoClient(System.Net.IPAddress? localIp, string host, int udpPort)
     {
         try
         {
-            var udp = new UdpClient();
+            var udp = localIp != null && localIp.AddressFamily == AddressFamily.InterNetwork
+                ? new UdpClient(new System.Net.IPEndPoint(localIp, 0))
+                : new UdpClient();
             udp.Client.SendBufferSize = 2 * 1024 * 1024;
             udp.Connect(host, udpPort);
             return udp;
@@ -553,7 +597,7 @@ public sealed class StreamingCoordinator : IDisposable
     {
         var codec = _settings.Codec.Equals("hevc", StringComparison.OrdinalIgnoreCase) ? "HEVC" : "H.264";
         var enc = _activeEngineTag != "—" ? _activeEngineTag : _ffmpeg.ActiveEncoderLabel;
-        var proto = IsUdpFecEnabled() ? "UDP+FEC" : "TCP";
+        var proto = (_settings.TransportMode == 1 || (IsUdpFecEnabled() && _udpVerified)) ? "UDP+FEC" : "TCP";
         var audio = _settings.AudioEnabled ? " • Áudio" : "";
         var telemetry = $"{_settings.Fps} FPS • {codec} • {enc} • {proto} ({_activeTransport}){audio}";
         EmitState(true, true, $"Transmitindo para {_activeHost}", telemetry);
