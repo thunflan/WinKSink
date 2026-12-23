@@ -154,6 +154,7 @@ class LowLatencyVideoDecoder(
             lastChoreographerRenderNs = 0L
 
             metrics.onDecoderSelected(selectedName)
+            com.lumadesk.stats.DiagLog.onDecoderStarted(selectedName)
             startChoreographerPacer(decoder)
 
             outputThread = Thread({ runOutputLoop(decoder) }, "LumaVideoOutput").apply {
@@ -166,6 +167,7 @@ class LowLatencyVideoDecoder(
             true
         } catch (e: Exception) {
             Log.e(TAG, "Falha ao iniciar decoder ($codecMime): ${e.message}", e)
+            com.lumadesk.stats.DiagLog.error("DEC", "Falha iniciar $codecMime: ${e.message}")
             codec = null
             started = false
             false
@@ -422,6 +424,7 @@ class LowLatencyVideoDecoder(
         val startNs = submitTimesNs.remove(ptsUs)
         val decodeNs = if (startNs != null) (System.nanoTime() - startNs).coerceAtLeast(0L) else 0L
         metrics.onFrameDecoded(decodeNs)
+        com.lumadesk.stats.DiagLog.onFrameDecoded()
     }
 
     private fun handleFormatChanged(decoder: MediaCodec) {

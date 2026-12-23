@@ -232,6 +232,14 @@ public sealed class MainWindow : Window
         var winButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         WindowChrome.SetIsHitTestVisibleInChrome(winButtons, true);
 
+        var logTopBtn = CreateCaptionButton("Log", "Abrir log de diagnóstico");
+        logTopBtn.Click += (_, _) =>
+        {
+            _advancedExpanded = true;
+            _advancedPanel.Visibility = Visibility.Visible;
+            _logExpanded = !_logExpanded;
+            _logContainer.Visibility = _logExpanded ? Visibility.Visible : Visibility.Collapsed;
+        };
         var gearBtn = CreateCaptionButton("⚙", "Ajustes avançados");
         gearBtn.Click += (_, _) =>
         {
@@ -243,6 +251,7 @@ public sealed class MainWindow : Window
         var closeBtn = CreateCaptionButton("✕", _settings.MinimizeToTray ? "Ocultar na bandeja" : "Fechar");
         closeBtn.Click += (_, _) => Close();
 
+        winButtons.Children.Add(logTopBtn);
         winButtons.Children.Add(gearBtn);
         winButtons.Children.Add(minBtn);
         winButtons.Children.Add(closeBtn);
@@ -483,8 +492,28 @@ public sealed class MainWindow : Window
             _logContainer.Visibility = _logExpanded ? Visibility.Visible : Visibility.Collapsed;
         };
 
+        var copyLogBtn = ObsidianTheme.CreateRoundedButton(
+            "Copiar log",
+            ObsidianTheme.BgElevated,
+            ObsidianTheme.Accent,
+            cornerRadius: 8,
+            padding: new Thickness(12, 6, 12, 6),
+            border: ObsidianTheme.BorderSubtle,
+            fontSize: 11.5);
+        copyLogBtn.Margin = new Thickness(8, 0, 0, 0);
+        copyLogBtn.Click += (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText(_logBox.Text);
+                AppendLog("[LumaDesk] Log copiado para a área de transferência.");
+            }
+            catch { }
+        };
+
         toolsRow.Children.Add(adbBtn);
         toolsRow.Children.Add(diagBtn);
+        toolsRow.Children.Add(copyLogBtn);
         panel.Children.Add(toolsRow);
         panel.Children.Add(_logContainer);
 

@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -366,6 +367,79 @@ fun ProjectionScreen(
             }
         }
 
+        val diag by com.lumadesk.stats.DiagLog.pipeline.collectAsState()
+        val diagLines by com.lumadesk.stats.DiagLog.lines.collectAsState()
+
+        // Overlay automático de Troubleshoot enquanto a tela ainda não recebeu o 1º quadro decodificado
+        if (diag.decodedFrames == 0L && !hudExpanded) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(340.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(ObsidianColors.BgHudGlass)
+                    .border(1.dp, ObsidianColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Diagnóstico da conexão (aguardando vídeo...)",
+                    color = ObsidianColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                val check: (Boolean, String) -> String = { ok, label -> "${if (ok) "✓" else "⏳"} $label" }
+                Text(
+                    text = listOf(
+                        check(diag.tcpConnected, "TCP conectado (:47989)"),
+                        check(diag.streamConfigOk, "Configuração do vídeo (resolução/FPS)"),
+                        check(diag.spsPpsOk, "Cabeçalho SPS/PPS recebido"),
+                        check(diag.keyframeOk, "Keyframe IDR recebido"),
+                        check(diag.decoderOk, "Decoder ativo (${diag.decoderName})")
+                    ).joinToString("\n"),
+                    color = ObsidianColors.TextSecondary,
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "TCP frames: ${diag.tcpFrames} • UDP pkts: ${diag.udpPackets} • UDP frames: ${diag.udpFrames}",
+                    color = ObsidianColors.Accent,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                if (diag.lastError.isNotEmpty()) {
+                    Text(
+                        text = diag.lastError,
+                        color = ObsidianColors.Warning,
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                if (diagLines.isNotEmpty()) {
+                    Text(
+                        text = diagLines.takeLast(5).joinToString("\n"),
+                        color = ObsidianColors.TextMuted,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { copyDiagToClipboard(context) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = ObsidianColors.Accent)
+                    ) {
+                        Text("Copiar diagnóstico", fontSize = 11.5.sp)
+                    }
+                    TextButton(
+                        onClick = onDisconnect,
+                        colors = ButtonDefaults.textButtonColors(contentColor = ObsidianColors.Danger)
+                    ) {
+                        Text("Desconectar", fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+
         // Alça discreta na borda direita (centro vertical — nunca atrapalha o 'X' das janelas do Windows)
         if (!hudExpanded) {
             Box(
@@ -496,6 +570,13 @@ fun ProjectionScreen(
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1
                         )
+                        TextButton(
+                            onClick = { copyDiagToClipboard(context) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.textButtonColors(contentColor = ObsidianColors.Accent)
+                        ) {
+                            Text("Copiar log de diagnóstico", fontSize = 10.5.sp)
+                        }
                     }
 
                     // Botões rápidos: Áudio, Proporção, Barra de Atalhos
@@ -963,4 +1044,12 @@ private fun ShortcutPill(label: String, onClick: () -> Unit) {
             fontWeight = FontWeight.Medium
         )
     }
+}
+
+private fun copyDiagToClipboard(context: Context) {
+    try {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("LumaDesk Diag", com.lumadesk.stats.DiagLog.exportReport()))
+        android.widget.Toast.makeText(context, "Diagnóstico copiado!", android.widget.Toast.LENGTH_SHORT).show()
+    } catch (_: Exception) {}
 }

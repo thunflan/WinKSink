@@ -308,6 +308,8 @@ public sealed class DxgiMfRunner
             bool hasFirstFrame = false;
             long frameIndex = 0;
             long lastEncodedTicks = 0;
+            long encodedFramesCount = 0;
+            long lastStatsLogTicks = Stopwatch.GetTimestamp();
 
             var eventGen = isAsync ? encoder.QueryInterfaceOrNull<IMFMediaEventGenerator>() : null;
             var codecApi = QueryCodecApi(encoder);
@@ -334,7 +336,6 @@ public sealed class DxgiMfRunner
                     }
                     else
                     {
-                        // Passou do prazo: reinicia grupo de pacing
                         pacingGroupStartTicks = 0;
                         pacingGroupFrames = 0;
                     }
@@ -377,9 +378,15 @@ public sealed class DxgiMfRunner
                     }
                     else
                     {
-                        // Tela 100% estática: só re-envia 1 refresh a cada 500ms ou se o tablet pediu IDR
                         long now = Stopwatch.GetTimestamp();
+                        double sinceStartMs = (now - startTicks) * 1000.0 / Stopwatch.Frequency;
                         double sinceLastMs = (now - lastEncodedTicks) * 1000.0 / Stopwatch.Frequency;
+                        // Se ainda não capturou nenhum quadro em 2.5s (ex.: desktop totalmente estático ou GPU híbrida),
+                        // dispara fallback automático para FFmpeg em vez de travar em tela preta!
+                        if (!hasFirstFrame && sinceStartMs >= 2500.0)
+                        {
+                            throw new InvalidOperationException("DXGI_NO_INITIAL_FRAME");
+                        }
                         if (!hasFirstFrame || (!_forceIdrPending && sinceLastMs < 500.0))
                         {
                             return false;
@@ -413,7 +420,6 @@ public sealed class DxgiMfRunner
                             var evType = ev.EventType;
                             if (evType == MediaEventTypes.TransformNeedInput)
                             {
-                                // Aguarda até haver quadro novo (ou refresh periódico / IDR) sem desperdiçar banda!
                                 int slotIdx = 0;
                                 while (!token.IsCancellationRequested && !isRestartRequested())
                                 {
@@ -432,12 +438,26 @@ public sealed class DxgiMfRunner
                             }
                             else if (evType == MediaEventTypes.TransformHaveOutput)
                             {
-                                DrainOutputSample(encoder, splitter, aus, writer, udpChannel?.Writer, codecFlag, startTicks, ref lastConfig);
+                                int emitted = DrainOutputSample(encoder, splitter, aus, writer, udpChannel?.Writer, codecFlag, startTicks, ref lastConfig);
+                                encodedFramesCount += emitted;
                             }
                         }
                         finally
                         {
                             ev.Dispose();
+                        }
+
+                        // Watchdog de 3s: se o MFT não emitiu nenhum quadro, cai para FFmpeg automaticamente
+                        long nowTicks = Stopwatch.GetTimestamp();
+                        if (encodedFramesCount == 0 && (nowTicks - startTicks) * 1000.0 / Stopwatch.Frequency >= 3000.0)
+                        {
+                            log("[DXGI-HW] 0 quadros codificados em 3s — alternando automaticamente para FFmpeg.");
+                            return FfmpegRunOutcome.Failed;
+                        }
+                        if ((nowTicks - lastStatsLogTicks) * 1000.0 / Stopwatch.Frequency >= 5000.0)
+                        {
+                            lastStatsLogTicks = nowTicks;
+                            log($"[DXGI-HW] Ativo • {encodedFramesCount} quadros enviados ({modeTag})");
                         }
                     }
                 }
@@ -459,7 +479,15 @@ public sealed class DxgiMfRunner
 
                         long sampleTimeHns = frameIndex++ * frameDurationHns;
                         SubmitD3D11Sample(encoder, nv12Ring[slotIdx]!, sampleTimeHns, frameDurationHns);
-                        DrainOutputSample(encoder, splitter, aus, writer, udpChannel?.Writer, codecFlag, startTicks, ref lastConfig);
+                        int emitted = DrainOutputSample(encoder, splitter, aus, writer, udpChannel?.Writer, codecFlag, startTicks, ref lastConfig);
+                        encodedFramesCount += emitted;
+
+                        long nowTicks = Stopwatch.GetTimestamp();
+                        if (encodedFramesCount == 0 && (nowTicks - startTicks) * 1000.0 / Stopwatch.Frequency >= 3000.0)
+                        {
+                            log("[DXGI-HW] 0 quadros codificados em 3s — alternando automaticamente para FFmpeg.");
+                            return FfmpegRunOutcome.Failed;
+                        }
                     }
                 }
             }
@@ -487,7 +515,6 @@ public sealed class DxgiMfRunner
         }
         catch (InvalidOperationException ex) when (ex.Message is "DXGI_ERROR_ACCESS_LOST" or "DXGI_FACTORY_NOT_CURRENT")
         {
-            // Mudança de modo de vídeo / UAC: reinicia o pipeline DXGI limpo (como no Sunshine)
             log("[DXGI-HW] Superfície DXGI alterada pelo Windows; reinicializando captura...");
             return FfmpegRunOutcome.RestartRequested;
         }
@@ -574,7 +601,7 @@ public sealed class DxgiMfRunner
         encoder.ProcessInput(0, sample, 0);
     }
 
-    private static void DrainOutputSample(
+    private static int DrainOutputSample(
         IMFTransform encoder,
         AnnexBSplitter splitter,
         List<AccessUnit> aus,
@@ -588,6 +615,7 @@ public sealed class DxgiMfRunner
         bool mftProvidesSample = (streamInfo.Flags & (int)(OutputStreamInfoFlags.OutputStreamProvidesSamples | OutputStreamInfoFlags.OutputStreamCanProvideSamples)) != 0;
 
         IMFSample? allocatedSample = null;
+        int emittedCount = 0;
         try
         {
             var outBuf = new OutputDataBuffer { StreamID = 0 };
@@ -600,7 +628,7 @@ public sealed class DxgiMfRunner
             }
 
             var res = encoder.ProcessOutput(ProcessOutputFlags.None, 1, ref outBuf, out _);
-            if (res.Failure || outBuf.Sample == null) return;
+            if (res.Failure || outBuf.Sample == null) return 0;
 
             var sample = outBuf.Sample;
             try
@@ -609,7 +637,7 @@ public sealed class DxgiMfRunner
                 contiguous.Lock(out IntPtr ptr, out _, out int curLen);
                 try
                 {
-                    if (curLen <= 0 || ptr == IntPtr.Zero) return;
+                    if (curLen <= 0 || ptr == IntPtr.Zero) return 0;
                     var raw = new byte[curLen];
                     Marshal.Copy(ptr, raw, 0, curLen);
 
@@ -638,10 +666,13 @@ public sealed class DxgiMfRunner
                         {
                             byte flags = codecFlag;
                             if (au.IsKeyframe) flags |= LumaFrameProtocol.FlagKeyframe;
-                            if (udpQueue != null)
+                            // Keyframes (IDR) sempre via TCP confiável (elimina tela preta por perda de burst UDP);
+                            // P-frames voam via UDP+FEC sem head-of-line blocking!
+                            if (udpQueue != null && !au.IsKeyframe)
                                 udpQueue.TryWrite(new PendingUdpPacket(au.Data, flags, ptsUs));
                             else
                                 writer.WriteFrame(LumaFrameProtocol.TypeVideoFrame, flags, au.Data, ptsUs);
+                            emittedCount++;
                         }
                     }
                 }
@@ -660,6 +691,7 @@ public sealed class DxgiMfRunner
         {
             allocatedSample?.Dispose();
         }
+        return emittedCount;
     }
 
     private static bool CreateHardwareEncoderMft(

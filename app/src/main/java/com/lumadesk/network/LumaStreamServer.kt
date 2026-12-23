@@ -102,6 +102,7 @@ class LumaStreamServer(
             }
             serverSocket = server
             Log.i(TAG, "LumaStreamServer ouvindo em TCP :$port")
+            com.lumadesk.stats.DiagLog.log("TCP", "Ouvindo mídia em TCP :$port")
 
             while (running) {
                 val sock = server.accept()
@@ -113,6 +114,7 @@ class LumaStreamServer(
                 val host = sock.inetAddress?.hostAddress ?: "windows"
                 val transport = NetworkAddresses.classifyPeerHost(host)
                 metrics.onTransportChanged(transport)
+                com.lumadesk.stats.DiagLog.onTcpConnected("$host ($transport)")
                 Log.i(TAG, "Cliente Windows conectado: $host ($transport)")
                 onClientConnected(host, transport)
 
@@ -127,12 +129,14 @@ class LumaStreamServer(
                     videoDecoder = null
                 }
                 if (running) {
+                    com.lumadesk.stats.DiagLog.onTcpDisconnected("Conexão encerrada")
                     onClientDisconnected("Aguardando reconexão...")
                 }
             }
         } catch (e: Exception) {
             if (running) {
                 Log.e(TAG, "Erro no LumaStreamServer: ${e.message}", e)
+                com.lumadesk.stats.DiagLog.error("TCP", ":$port ${e.message}")
                 onBindError("Erro TCP :$port: ${e.message}")
                 onClientDisconnected("Erro de rede: ${e.message}")
             }
@@ -154,6 +158,7 @@ class LumaStreamServer(
                         val cfg = LumaFrameProtocol.StreamConfig.parse(raw)
                         if (cfg != null) {
                             Log.i(TAG, "Novo StreamConfig: ${cfg.format()}")
+                            com.lumadesk.stats.DiagLog.onStreamConfig("${cfg.width}x${cfg.height}@${cfg.fps} ${cfg.codec}")
                             metrics.onStreamInfo(cfg.width, cfg.height, cfg.codec)
                             audioPlayer.configure(cfg.audioRate, cfg.audioChannels)
                             synchronized(decoderLock) {
@@ -169,6 +174,7 @@ class LumaStreamServer(
                         if (pkt.length > 0) {
                             val copy = pkt.data.copyOf(pkt.length)
                             metrics.onVideoBytesReceived(LumaFrameProtocol.HEADER_SIZE + pkt.length)
+                            com.lumadesk.stats.DiagLog.onSpsPps(pkt.length)
                             synchronized(decoderLock) {
                                 cachedVideoConfig = copy
                                 videoDecoder?.submitCodecConfig(copy, copy.size, pkt.ptsUs)
@@ -180,6 +186,7 @@ class LumaStreamServer(
                         if (pkt.length > 0) {
                             metrics.onVideoBytesReceived(LumaFrameProtocol.HEADER_SIZE + pkt.length)
                             metrics.onFrameReceived(recoveredByFec = false)
+                            com.lumadesk.stats.DiagLog.onTcpVideoFrame(pkt.isKeyframe)
                             synchronized(decoderLock) {
                                 if (pkt.isKeyframe) {
                                     cachedKeyframe = pkt.data.copyOf(pkt.length)
@@ -201,11 +208,12 @@ class LumaStreamServer(
             }
         } catch (e: Exception) {
             Log.w(TAG, "Stream encerrado: ${e.message}")
+            com.lumadesk.stats.DiagLog.log("TCP", "Stream encerrado: ${e.message}")
         }
     }
 
     /**
-     * Recebe quadros reconstruídos via UDP + XOR FEC (porta :9003) e alimenta
+     * Recebe quadros reconstruídos via UDP + XOR FEC e alimenta
      * o mesmo MediaCodec e cache de keyframe sem head-of-line blocking do TCP.
      */
     fun submitExternalVideoFrame(
@@ -217,6 +225,7 @@ class LumaStreamServer(
     ) {
         if (!running || length <= 0) return
         metrics.onFrameReceived(recoveredByFec = recoveredByFec)
+        com.lumadesk.stats.DiagLog.onUdpFrame(isKeyframe)
         synchronized(decoderLock) {
             if (isKeyframe) {
                 cachedKeyframe = data.copyOf(length)

@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -194,9 +195,14 @@ fun StandbyScreen(
 
                     Spacer(Modifier.height(22.dp))
 
+                    var showDiag by remember { mutableStateOf(false) }
+                    val diagLines by com.lumadesk.stats.DiagLog.lines.collectAsState()
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!state.isListening) {
                             Button(
@@ -221,11 +227,61 @@ fun StandbyScreen(
                                     contentColor = ObsidianColors.TextSecondary
                                 ),
                                 border = BorderStroke(1.dp, ObsidianColors.BorderSubtle),
-                                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp)
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
                             ) {
                                 Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Pausar", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+
+                        Button(
+                            onClick = { showDiag = !showDiag },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ObsidianColors.BgElevated,
+                                contentColor = ObsidianColors.Accent
+                            ),
+                            border = BorderStroke(1.dp, ObsidianColors.BorderSubtle),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Text(if (showDiag) "Ocultar log" else "Diagnóstico", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+
+                    if (showDiag) {
+                        Spacer(Modifier.height(12.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ObsidianColors.BgCanvas)
+                                .border(1.dp, ObsidianColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (diagLines.isEmpty()) "Sem eventos registrados ainda." else diagLines.takeLast(8).joinToString("\n"),
+                                color = ObsidianColors.TextSecondary,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Button(
+                                onClick = {
+                                    try {
+                                        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("LumaDesk Diag", com.lumadesk.stats.DiagLog.exportReport()))
+                                        android.widget.Toast.makeText(ctx, "Log copiado!", android.widget.Toast.LENGTH_SHORT).show()
+                                    } catch (_: Exception) {}
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ObsidianColors.BgElevated,
+                                    contentColor = ObsidianColors.Accent
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("Copiar log", fontSize = 11.sp)
                             }
                         }
                     }

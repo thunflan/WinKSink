@@ -51,10 +51,12 @@ class LumaUdpReceiver(
             }
             if (sock == null) {
                 Log.w(TAG, "Porta UDP :$port indisponível; vídeo seguirá via TCP.")
+                com.lumadesk.stats.DiagLog.error("UDP", "Porta :$port ocupada (fallback TCP)")
                 return@withContext
             }
             socket = sock
             Log.i(TAG, "LumaUdpReceiver ouvindo em UDP :$port (FEC ativo)")
+            com.lumadesk.stats.DiagLog.log("UDP", "Ouvindo vídeo FEC em UDP :$port")
 
             val buf = ByteArray(2048)
             var lastDropped = 0L
@@ -65,6 +67,7 @@ class LumaUdpReceiver(
                     val len = pkt.length
                     if (len <= 0) continue
                     onBytesReceived(len)
+                    com.lumadesk.stats.DiagLog.onUdpPacket()
 
                     val assembled = reassembler.onPacket(buf, len)
                     val curDropped = reassembler.droppedFramesCount

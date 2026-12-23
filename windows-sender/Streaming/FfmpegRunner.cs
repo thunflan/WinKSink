@@ -339,7 +339,9 @@ public sealed class FfmpegRunner
             {
                 byte flags = codecFlag;
                 if (au.IsKeyframe) flags |= LumaFrameProtocol.FlagKeyframe;
-                if (udpQueue != null)
+                // Keyframes (IDR) vão sempre via TCP confiável (elimina tela preta no Wi-Fi);
+                // P-frames vão via UDP+FEC para latência mínima!
+                if (udpQueue != null && !au.IsKeyframe)
                 {
                     udpQueue.TryWrite(new PendingUdpFrame(au.Data, flags, ptsUs));
                 }
