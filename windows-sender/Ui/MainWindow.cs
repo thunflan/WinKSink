@@ -92,7 +92,8 @@ public sealed class MainWindow : Window
             Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/Assets/lumadesk.ico"));
         }
         catch { }
-        Width = 470;
+        Width = 490;
+        MaxHeight = Math.Max(520, SystemParameters.WorkArea.Height - 40);
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -100,6 +101,7 @@ public sealed class MainWindow : Window
         Background = ObsidianTheme.BgCanvas;
         Foreground = ObsidianTheme.TextPrimary;
         FontFamily = ObsidianTheme.UiFont;
+        SizeChanged += (_, _) => KeepWindowOnScreen();
 
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
@@ -247,16 +249,29 @@ public sealed class MainWindow : Window
             Child = updateGrid
         };
 
+        _tabletSubtitle.TextWrapping = TextWrapping.Wrap;
+        _updateText.TextWrapping = TextWrapping.Wrap;
+        _telemetryText.TextWrapping = TextWrapping.Wrap;
+
         _advancedPanel = BuildAdvancedPanel();
 
-        var rootWrapper = new StackPanel();
-        rootWrapper.Children.Add(new Border
+        var rootWrapper = new DockPanel { LastChildFill = true };
+        var topLine = new Border
         {
             Height = 2,
             Background = ObsidianTheme.TopAccentLine,
             CornerRadius = new CornerRadius(14, 14, 0, 0)
-        });
-        rootWrapper.Children.Add(BuildRootLayout());
+        };
+        DockPanel.SetDock(topLine, Dock.Top);
+        rootWrapper.Children.Add(topLine);
+
+        var scroller = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = BuildRootLayout()
+        };
+        rootWrapper.Children.Add(scroller);
 
         var outerBorder = new Border
         {
@@ -578,15 +593,16 @@ public sealed class MainWindow : Window
         panel.Children.Add(_trayCheck);
         panel.Children.Add(_startWithWindowsCheck);
 
-        var toolsRow = new StackPanel { Orientation = Orientation.Horizontal };
+        var toolsRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
         var adbBtn = ObsidianTheme.CreateRoundedButton(
             "USB ADB",
             ObsidianTheme.BgElevated,
             ObsidianTheme.TextSecondary,
             cornerRadius: 8,
-            padding: new Thickness(12, 6, 12, 6),
+            padding: new Thickness(11, 6, 11, 6),
             border: ObsidianTheme.BorderSubtle,
             fontSize: 11.5);
+        adbBtn.Margin = new Thickness(0, 0, 8, 6);
         adbBtn.Click += (_, _) =>
         {
             int ctrlPort = _settings.Port == LumaDesk.Protocol.LumaFrameProtocol.DefaultMediaPort
@@ -608,10 +624,10 @@ public sealed class MainWindow : Window
             ObsidianTheme.BgElevated,
             ObsidianTheme.TextSecondary,
             cornerRadius: 8,
-            padding: new Thickness(12, 6, 12, 6),
+            padding: new Thickness(11, 6, 11, 6),
             border: ObsidianTheme.BorderSubtle,
             fontSize: 11.5);
-        diagBtn.Margin = new Thickness(8, 0, 0, 0);
+        diagBtn.Margin = new Thickness(0, 0, 8, 6);
         diagBtn.Click += (_, _) =>
         {
             _logExpanded = !_logExpanded;
@@ -623,10 +639,10 @@ public sealed class MainWindow : Window
             ObsidianTheme.BgElevated,
             ObsidianTheme.Accent,
             cornerRadius: 8,
-            padding: new Thickness(12, 6, 12, 6),
+            padding: new Thickness(11, 6, 11, 6),
             border: ObsidianTheme.BorderSubtle,
             fontSize: 11.5);
-        copyLogBtn.Margin = new Thickness(8, 0, 0, 0);
+        copyLogBtn.Margin = new Thickness(0, 0, 8, 6);
         copyLogBtn.Click += (_, _) =>
         {
             try
@@ -642,10 +658,10 @@ public sealed class MainWindow : Window
             ObsidianTheme.BgElevated,
             ObsidianTheme.Danger,
             cornerRadius: 8,
-            padding: new Thickness(10, 6, 10, 6),
+            padding: new Thickness(11, 6, 11, 6),
             border: ObsidianTheme.BorderSubtle,
             fontSize: 11.5);
-        forgetPinsBtn.Margin = new Thickness(8, 0, 0, 0);
+        forgetPinsBtn.Margin = new Thickness(0, 0, 8, 6);
         forgetPinsBtn.Click += (_, _) =>
         {
             _settings.TrustedTablets.Clear();
@@ -658,10 +674,10 @@ public sealed class MainWindow : Window
             ObsidianTheme.BgElevated,
             ObsidianTheme.TextSecondary,
             cornerRadius: 8,
-            padding: new Thickness(10, 6, 10, 6),
+            padding: new Thickness(11, 6, 11, 6),
             border: ObsidianTheme.BorderSubtle,
             fontSize: 11.5);
-        checkUpdateBtn.Margin = new Thickness(8, 0, 0, 0);
+        checkUpdateBtn.Margin = new Thickness(0, 0, 8, 6);
         checkUpdateBtn.Click += async (_, _) => await CheckForUpdatesAsync(silent: false);
 
         toolsRow.Children.Add(adbBtn);
@@ -1155,6 +1171,25 @@ public sealed class MainWindow : Window
             DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
             int round = DWMWCP_ROUND;
             DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+        }
+        catch { }
+    }
+
+    private void KeepWindowOnScreen()
+    {
+        try
+        {
+            var wa = SystemParameters.WorkArea;
+            MaxHeight = Math.Max(520, wa.Height - 40);
+            if (ActualHeight <= 0) return;
+            if (Top + ActualHeight > wa.Bottom - 8)
+            {
+                Top = Math.Max(wa.Top + 12, wa.Bottom - ActualHeight - 12);
+            }
+            if (Left + ActualWidth > wa.Right - 8)
+            {
+                Left = Math.Max(wa.Left + 12, wa.Right - ActualWidth - 12);
+            }
         }
         catch { }
     }

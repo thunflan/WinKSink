@@ -68,7 +68,8 @@ public sealed class MainWindow : Window
 
         var osName = OperatingSystem.IsMacOS() ? "macOS" : "Linux";
         Title = $"LumaDesk ({osName})";
-        Width = 460;
+        Width = 480;
+        MaxHeight = 720;
         SizeToContent = SizeToContent.Height;
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -90,7 +91,12 @@ public sealed class MainWindow : Window
             Child = updGrid
         };
 
-        Content = BuildLayout(osName);
+        Content = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            Content = BuildLayout(osName)
+        };
         PopulateOptions();
         LoadMonitors();
         SyncUi();
