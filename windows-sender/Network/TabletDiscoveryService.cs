@@ -187,12 +187,15 @@ public sealed class TabletDiscoveryService : IDisposable
                                 targetKinds[gw.Address] = TabletTransportKind.UsbTethering;
                             }
                         }
-                        foreach (var dhcp in ipProps.DhcpServerAddresses)
+                        if (!OperatingSystem.IsMacOS())
                         {
-                            if (dhcp.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(dhcp))
+                            foreach (var dhcp in ipProps.DhcpServerAddresses)
                             {
-                                targets.Add(dhcp);
-                                targetKinds[dhcp] = TabletTransportKind.UsbTethering;
+                                if (dhcp.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(dhcp))
+                                {
+                                    targets.Add(dhcp);
+                                    targetKinds[dhcp] = TabletTransportKind.UsbTethering;
+                                }
                             }
                         }
                     }

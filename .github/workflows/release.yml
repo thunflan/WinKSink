@@ -111,8 +111,50 @@ jobs:
           name: release-android
           path: LumaDesk-android.apk
 
+  build-desktop-unix:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          CLEAN="${TAG#v}"
+          CLEAN="${CLEAN#V}"
+          echo "version=$CLEAN" >> "$GITHUB_OUTPUT"
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish Linux x64, macOS arm64, and macOS x64
+        run: |
+          mkdir -p dist-unix
+          for pair in "linux-x64:LumaDesk-linux-x64" "osx-arm64:LumaDesk-macos-arm64" "osx-x64:LumaDesk-macos-x64"; do
+            RID="${pair%%:*}"
+            NAME="${pair##*:}"
+            dotnet publish desktop-sender/LumaDesk.Desktop.csproj \
+              -c Release -r "$RID" --self-contained true \
+              -p:Version=${{ steps.ver.outputs.version }} \
+              -p:AssemblyVersion=${{ steps.ver.outputs.version }}.0 \
+              -p:FileVersion=${{ steps.ver.outputs.version }}.0 \
+              -o "out-$RID"
+            chmod +x "out-$RID/LumaDesk"
+            tar -czf "dist-unix/$NAME.tar.gz" -C "out-$RID" .
+          done
+
+      - name: Upload Linux & macOS release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-unix
+          path: dist-unix/*.tar.gz
+
   publish-release:
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-android, build-desktop-unix]
     runs-on: ubuntu-latest
     steps:
       - name: Download Windows assets
@@ -125,6 +167,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: release-android
+          path: release-assets
+
+      - name: Download Linux & macOS assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-desktop-unix
           path: release-assets
 
       - name: Publish GitHub Release

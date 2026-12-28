@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>LumaDesk</AssemblyName>
+    <RootNamespace>LumaDesk.Desktop</RootNamespace>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationManifest Condition="'$(OS)' == 'Windows_NT'">../windows-sender/app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.2.3" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.2.3" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.3" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.3" />
+  </ItemGroup>
+
+  <!-- Reutiliza exatamente o mesmo protocolo, FEC, Annex-B e criptografia HMAC-SHA256 do Windows -->
+  <ItemGroup>
+    <Compile Include="../windows-sender/Protocol/LumaFrameProtocol.cs" Link="Shared/LumaFrameProtocol.cs" />
+    <Compile Include="../windows-sender/Protocol/AnnexBSplitter.cs" Link="Shared/AnnexBSplitter.cs" />
+    <Compile Include="../windows-sender/Protocol/LumaUdpFec.cs" Link="Shared/LumaUdpFec.cs" />
+    <Compile Include="../windows-sender/Security/LumaAuth.cs" Link="Shared/LumaAuth.cs" />
+    <Compile Include="../windows-sender/Network/TabletDiscoveryService.cs" Link="Shared/TabletDiscoveryService.cs" />
+  </ItemGroup>
+</Project>

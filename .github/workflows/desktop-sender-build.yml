@@ -1,0 +1,45 @@
+name: Build LumaDesk Linux & macOS Sender
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-linux-macos:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - rid: linux-x64
+            artifact: LumaDesk-linux-x64
+          - rid: osx-arm64
+            artifact: LumaDesk-macos-arm64
+          - rid: osx-x64
+            artifact: LumaDesk-macos-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish portable LumaDesk (${{ matrix.rid }})
+        run: |
+          dotnet publish desktop-sender/LumaDesk.Desktop.csproj \
+            -c Release \
+            -r ${{ matrix.rid }} \
+            --self-contained true \
+            -o dist/${{ matrix.artifact }}
+          chmod +x dist/${{ matrix.artifact }}/LumaDesk
+          tar -czf dist/${{ matrix.artifact }}.tar.gz -C dist/${{ matrix.artifact }} .
+
+      - name: Upload ${{ matrix.artifact }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}.tar.gz
