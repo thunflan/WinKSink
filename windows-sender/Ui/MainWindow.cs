@@ -70,6 +70,10 @@ public sealed class MainWindow : Window
     private readonly CheckBox _startWithWindowsCheck;
     private readonly Border _logContainer;
     private readonly TextBox _logBox;
+    private readonly Border _updateBanner;
+    private readonly TextBlock _updateText;
+    private readonly Button _updateBtn;
+    private LumaDesk.Update.ReleaseUpdateInfo? _pendingUpdate;
 
     public MainWindow(bool startMinimized = false)
     {
@@ -205,6 +209,44 @@ public sealed class MainWindow : Window
             Child = _logBox
         };
 
+        _updateText = new TextBlock
+        {
+            Text = "Atualização disponível",
+            FontFamily = ObsidianTheme.UiFont,
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = ObsidianTheme.Accent,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _updateBtn = ObsidianTheme.CreateRoundedButton(
+            "Atualizar",
+            ObsidianTheme.AccentHeroGradient,
+            ObsidianTheme.BgCanvas,
+            cornerRadius: 8,
+            padding: new Thickness(12, 5, 12, 5),
+            fontSize: 11.5,
+            weight: FontWeights.SemiBold);
+        _updateBtn.Click += async (_, _) => await ApplyPendingUpdateAsync();
+
+        var updateGrid = new Grid();
+        updateGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        updateGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        updateGrid.Children.Add(_updateText);
+        Grid.SetColumn(_updateBtn, 1);
+        updateGrid.Children.Add(_updateBtn);
+
+        _updateBanner = new Border
+        {
+            Background = ObsidianTheme.AccentSoft,
+            BorderBrush = ObsidianTheme.Accent,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(12, 8, 10, 8),
+            Margin = new Thickness(0, 0, 0, 10),
+            Visibility = Visibility.Collapsed,
+            Child = updateGrid
+        };
+
         _advancedPanel = BuildAdvancedPanel();
 
         var rootWrapper = new StackPanel();
@@ -251,7 +293,8 @@ public sealed class MainWindow : Window
         _discovery.SetIdentity(_settings.ClientId, Environment.MachineName);
         _discovery.SetHintIp(_settings.LastIp);
         _discovery.Start();
-        AppendLog("[LumaDesk] Pronto • modo 100% Zero-ADM ativo • pareamento protegido por PIN.");
+        AppendLog($"[LumaDesk] v{LumaDesk.Update.AppUpdater.GetCurrentVersion()} pronto • modo 100% Zero-ADM ativo • pareamento protegido por PIN.");
+        _ = CheckForUpdatesAsync(silent: true);
     }
 
     private UIElement BuildRootLayout()
@@ -321,6 +364,7 @@ public sealed class MainWindow : Window
         Grid.SetColumn(winButtons, 1);
         titleBar.Children.Add(winButtons);
         stack.Children.Add(titleBar);
+        stack.Children.Add(_updateBanner);
 
         // 2. Card do Tablet (Auto-descoberta + IP manual recolhível)
         var tabletStack = new StackPanel();
@@ -609,10 +653,22 @@ public sealed class MainWindow : Window
             AppendLog("[LumaDesk] Pareamentos salvos removidos — próximo acesso pedirá PIN.");
         };
 
+        var checkUpdateBtn = ObsidianTheme.CreateRoundedButton(
+            "Atualização",
+            ObsidianTheme.BgElevated,
+            ObsidianTheme.TextSecondary,
+            cornerRadius: 8,
+            padding: new Thickness(10, 6, 10, 6),
+            border: ObsidianTheme.BorderSubtle,
+            fontSize: 11.5);
+        checkUpdateBtn.Margin = new Thickness(8, 0, 0, 0);
+        checkUpdateBtn.Click += async (_, _) => await CheckForUpdatesAsync(silent: false);
+
         toolsRow.Children.Add(adbBtn);
         toolsRow.Children.Add(diagBtn);
         toolsRow.Children.Add(copyLogBtn);
         toolsRow.Children.Add(forgetPinsBtn);
+        toolsRow.Children.Add(checkUpdateBtn);
         panel.Children.Add(toolsRow);
         panel.Children.Add(_logContainer);
 
@@ -950,6 +1006,67 @@ public sealed class MainWindow : Window
         _userManuallyDisconnected = true;
         _coordinator.StopSession();
         UpdateTabletCardUI();
+    }
+
+    private async Task CheckForUpdatesAsync(bool silent)
+    {
+        try
+        {
+            if (silent) await Task.Delay(2000);
+            else AppendLog("[Update] Verificando atualizações no GitHub...");
+
+            var info = await LumaDesk.Update.AppUpdater.CheckForUpdateAsync();
+            if (info != null)
+            {
+                _pendingUpdate = info;
+                _updateText.Text = $"Nova versão v{info.LatestVersion} disponível (atual v{info.CurrentVersion})";
+                _updateBtn.Content = "Atualizar agora";
+                _updateBtn.IsEnabled = true;
+                _updateBanner.Visibility = Visibility.Visible;
+                AppendLog($"[Update] Nova versão v{info.LatestVersion} disponível no GitHub!");
+            }
+            else if (!silent)
+            {
+                AppendLog($"[Update] Você já está na versão mais recente (v{LumaDesk.Update.AppUpdater.GetCurrentVersion()}).");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!silent) AppendLog($"[Update] Falha ao verificar atualizações: {ex.Message}");
+        }
+    }
+
+    private async Task ApplyPendingUpdateAsync()
+    {
+        var update = _pendingUpdate;
+        if (update == null) return;
+
+        _updateBtn.IsEnabled = false;
+        _updateBtn.Content = "Baixando...";
+        try
+        {
+            var started = await LumaDesk.Update.AppUpdater.DownloadAndApplyUpdateAsync(
+                update,
+                pct => Dispatcher.Invoke(() => _updateBtn.Content = $"Baixando {pct}%"));
+            if (started)
+            {
+                _updateText.Text = "Aplicando atualização e reiniciando...";
+                AppendLog($"[Update] Atualizando para v{update.LatestVersion}...");
+                ExitCompletely();
+            }
+            else
+            {
+                _updateBtn.IsEnabled = true;
+                _updateBtn.Content = "Tentar novamente";
+                AppendLog("[Update] Não foi possível preparar a substituição do executável.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _updateBtn.IsEnabled = true;
+            _updateBtn.Content = "Tentar novamente";
+            AppendLog($"[Update] Erro ao baixar atualização: {ex.Message}");
+        }
     }
 
     private void OnSessionStateChanged(SessionSnapshot snap)

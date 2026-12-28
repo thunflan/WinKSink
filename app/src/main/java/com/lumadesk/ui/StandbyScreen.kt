@@ -53,6 +53,7 @@ import com.lumadesk.protocol.LumaFrameProtocol
 import com.lumadesk.service.DiscoveredPc
 import com.lumadesk.service.LumaSessionState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -80,6 +81,16 @@ fun StandbyScreen(
         "${state.pairingPin.substring(0, 3)} ${state.pairingPin.substring(3, 6)}"
     } else {
         state.pairingPin.ifEmpty { "------" }
+    }
+
+    val screenCtx = androidx.compose.ui.platform.LocalContext.current
+    val updateScope = androidx.compose.runtime.rememberCoroutineScope()
+    var availableUpdate by remember { mutableStateOf<com.lumadesk.update.AndroidUpdateInfo?>(null) }
+    var updatingProgress by remember { mutableStateOf<Int?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        availableUpdate = com.lumadesk.update.AppUpdater.checkForUpdate(screenCtx)
     }
 
     Box(
@@ -138,7 +149,7 @@ fun StandbyScreen(
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "v1.0 • Zero-ADM",
+                        text = "v${com.lumadesk.update.AppUpdater.getCurrentVersion(screenCtx)} • Zero-ADM",
                         color = ObsidianColors.TextMuted,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium
@@ -169,6 +180,67 @@ fun StandbyScreen(
                 .padding(vertical = 38.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Banner de atualização disponível via GitHub Releases
+            val upd = availableUpdate
+            if (upd != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ObsidianColors.AccentSoft)
+                        .border(1.dp, ObsidianColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Nova versão v${upd.latestVersion} disponível",
+                            color = ObsidianColors.Accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = updateError ?: "Versão atual: v${upd.currentVersion}",
+                            color = if (updateError != null) ObsidianColors.Danger else ObsidianColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Button(
+                        onClick = {
+                            if (updatingProgress == null) {
+                                updateError = null
+                                updatingProgress = 0
+                                updateScope.launch {
+                                    val ok = com.lumadesk.update.AppUpdater.downloadAndInstall(screenCtx, upd) { pct ->
+                                        updatingProgress = pct
+                                    }
+                                    updatingProgress = null
+                                    if (!ok) {
+                                        updateError = "Falha ao baixar APK. Tente novamente."
+                                    }
+                                }
+                            }
+                        },
+                        enabled = updatingProgress == null,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ObsidianColors.Accent,
+                            contentColor = ObsidianColors.BgCanvas
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = updatingProgress?.let { "Baixando $it%" } ?: "Atualizar",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
