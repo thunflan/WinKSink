@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import CoreMedia
+import UIKit
 import VideoToolbox
 
 /// Decodificador e renderizador de hardware zero-copy via AVSampleBufferDisplayLayer (VideoToolbox).

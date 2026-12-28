@@ -1,12 +1,26 @@
 # LumaDesk
 
-**Transforme seu tablet Android em um 2º monitor estendido de ultra-baixa latência para Windows — 100% Zero-ADM.**
+**Transforme seu tablet Android, iPhone ou iPad em um 2º monitor estendido de ultra-baixa latência para Windows, macOS ou Linux — 100% Zero-ADM.**
 
-> *Turn your Android tablet into an ultra-low-latency extended second monitor for Windows — 100% Zero-Admin (no UAC, no drivers, no firewall prompts).*
+> *Turn your Android tablet, iPhone, or iPad into an ultra-low-latency extended second monitor for Windows, macOS, or Linux — 100% Zero-Admin (no UAC, no drivers, no firewall prompts).*
 
 [![Windows Build](https://github.com/thunflan/WinKSink/actions/workflows/windows-sender-build.yml/badge.svg)](https://github.com/thunflan/WinKSink/actions/workflows/windows-sender-build.yml)
+[![Linux & macOS Build](https://github.com/thunflan/WinKSink/actions/workflows/desktop-sender-build.yml/badge.svg)](https://github.com/thunflan/WinKSink/actions/workflows/desktop-sender-build.yml)
 [![Android Build](https://github.com/thunflan/WinKSink/actions/workflows/android-build.yml/badge.svg)](https://github.com/thunflan/WinKSink/actions/workflows/android-build.yml)
+[![iOS & iPadOS Build](https://github.com/thunflan/WinKSink/actions/workflows/ios-build.yml/badge.svg)](https://github.com/thunflan/WinKSink/actions/workflows/ios-build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22D3EE.svg)](LICENSE)
+
+---
+
+## Plataformas Suportadas
+
+| Plataforma | Papel | Tecnologia |
+| --- | --- | --- |
+| **Windows 10/11 (x64)** | Emissor (PC) | Portátil Zero-ADM • DXGI GPU Zero-Copy + Media Foundation (QSV/NVENC/AMF) • WASAPI Audio • Windows Ink & Multi-Touch |
+| **macOS (Apple Silicon & Intel)** | Emissor (PC) | Avalonia UI • VideoToolbox Hardware H.264/HEVC • CoreGraphics Input |
+| **Linux (x64)** | Emissor (PC) | Avalonia UI • NVENC / QSV / x264 • X11/XTest Input |
+| **Android (Tablets & Celulares)** | Receptor | Jetpack Compose • MediaCodec Low-Latency (H.264/HEVC) • Stylus & Multi-Touch • Auto-Update APK |
+| **iPhone & iPad (iOS/iPadOS 16+)** | Receptor | SwiftUI • VideoToolbox Hardware H.264/HEVC • Multi-Touch & Apple Pencil |
 
 ---
 
@@ -14,36 +28,31 @@
 
 A maioria das soluções de 2º monitor exige privilégios de Administrador no Windows para instalar drivers virtuais (`IddCx`), serviços do sistema ou regras de firewall — o que impede o uso em notebooks corporativos.
 
-O **LumaDesk** inverte a arquitetura: o **tablet Android atua como servidor** e o **Windows apenas inicia conexões de saída** (`asInvoker`), rodando como um executável portátil **100% Zero-ADM**, com captura e codificação nativa direto na GPU.
+O **LumaDesk** inverte a arquitetura: o **tablet/iPad/iPhone atua como servidor** e o **PC apenas inicia conexões de saída** (`asInvoker`), rodando como um executável portátil **100% Zero-ADM**, protegido por **pareamento via PIN de 6 dígitos (HMAC-SHA256)** salvo após a primeira conexão e com **auto-atualização** integrada via GitHub Releases.
 
 ---
 
 ## Principais Recursos
 
-- **100% Zero-ADM no Windows:** executável portátil `LumaDesk.exe` (`asInvoker` + `PerMonitorV2` DPI aware), sem instalador, sem driver e sem alerta de firewall.
-- **Motor Nativo GPU Zero-Copy (`DXGI-HW`):**
-  - Captura de tela orientada a eventos via **DXGI Desktop Duplication** (`IDXGIOutputDuplication`), composição nativa do cursor de hardware do Windows e conversão `BGRA → NV12` na GPU com **ring buffer de 3 texturas**.
-  - Codificação por hardware via **Media Foundation** (`Intel Quick Sync`, `NVIDIA NVENC`, `AMD AMF`) em **HEVC (H.265)** ou **H.264**, com `MF_LOW_LATENCY`, suporte a **1080p@60 / 90 / 120 FPS** e fallback automático para **FFmpeg** se o encoder nativo falhar.
-- **Decodificação Ultra-Rápida no Android:**
-  - `MediaCodec` zero-copy com seleção priorizada de decoders de baixa latência (`c2.qti.*.low_latency`, etc.), `Surface.setFrameRate` e tela mantida sempre acesa enquanto conectado (`FLAG_KEEP_SCREEN_ON`).
-- **Rede Resiliente (Padrão Sunshine `47989` / `47997–47999`):**
-  - Auto-descoberta priorizando **Cabo USB-C (Ancoragem USB / RNDIS)** → **USB-C ADB** → **Wi-Fi Local**.
-  - Transporte inteligente **Auto**: testa **UDP + XOR FEC (`:47998`)** em tempo real e mantém fallback transparente em **TCP (`:47989`)** a 60 FPS caso o roteador ou firewall corporativo bloqueie UDP.
-- **Entrada Nativa Completa (`:47999`):**
-  - **Multi-Touch (`PT_TOUCH`)** até 10 dedos + modo **Trackpad** (1 dedo cursor, 2 dedos scroll e clique direito).
-  - **Caneta Stylus (`PT_PEN` / Windows Ink):** pressão real (`0–1024`), inclinação (`tilt`), hover, botão lateral, borracha e rejeição de palma.
-  - **Teclado físico (ABNT2 / Bluetooth / capa teclado):** `ScanCode` + acentuação via `KEYEVENTF_UNICODE` + barra opcional de atalhos (`Win`, `Alt+Tab`, `Esc`, `Ctrl+Z/C/V`).
-- **Áudio WASAPI Loopback (Zero-ADM):** streaming de áudio 48 kHz estéreo direto do Windows para o tablet, com seletor de dispositivo de saída e controle de volume/mute nos dois lados.
-- **Visual *Dark Obsidian* Minimalista:** interface limpa e discreta no Windows (com minimização para a bandeja) e no Android (controles ocultos automaticamente durante o uso + painel lateral de diagnóstico em tempo real).
+- **100% Zero-ADM no Windows:** executável portátil `LumaDesk.exe` (`asInvoker` + `PerMonitorV2` DPI aware), sem instalador, sem driver, sem alerta de firewall e com opção de iniciar junto com o Windows (`HKCU\...\Run`).
+- **Segurança & Pareamento por PIN (HMAC-SHA256):** PIN de 6 dígitos na primeira conexão (nunca trafega em texto puro), segredo salvo para conexões seguintes sem pedir PIN, token de sessão obrigatório no canal de mídia e filtro de IP autenticado no UDP.
+- **Conexão Bidirecional (PC ↔ Tablet):** o PC encontra os tablets/iPads na rede (UDP + fallback TCP `WHOIS`) e o tablet também lista os PCs na rede com botão **Conectar** direto.
+- **Motor Nativo GPU Zero-Copy (`DXGI-HW` / `VideoToolbox`):** captura orientada a eventos na GPU em **HEVC (H.265)** ou **H.264**, 60/90/120 FPS, cursor nativo e fallback automático.
+- **Entrada Nativa Completa (`:47999`):** Multi-Touch, Trackpad, Caneta Stylus (Windows Ink / Apple Pencil com pressão e inclinação), teclado físico ABNT2 e abertura automática/manual do teclado virtual do Windows ao tocar.
+- **Auto-Update Integrado:** verifica novas releases no GitHub e atualiza automaticamente no Windows (Zero-ADM), Linux, macOS e Android.
+- **Visual *Dark Obsidian* Minimalista:** interface limpa, responsiva com rolagem automática e tela sempre acesa no Android/iOS enquanto conectado.
 
 ---
 
 ## Como Baixar e Usar
 
-### 1. Download (Builds Automáticos)
-Acesse a aba [**Actions**](https://github.com/thunflan/WinKSink/actions) deste repositório e baixe os artefatos mais recentes:
-- **Windows:** `LumaDesk-portable-win64` (`LumaDesk.exe` portátil — não precisa instalar)
-- **Android:** `LumaDesk-debug-apk` (`LumaDesk.apk`)
+### 1. Download (GitHub Releases)
+Baixe a versão mais recente na página [**Releases**](https://github.com/thunflan/WinKSink/releases/latest):
+- **Windows:** `LumaDesk-portable-win64.zip` (ou `LumaDesk.exe`)
+- **macOS:** `LumaDesk-macos-arm64.tar.gz` (Apple Silicon) ou `LumaDesk-macos-x64.tar.gz` (Intel)
+- **Linux:** `LumaDesk-linux-x64.tar.gz`
+- **Android:** `LumaDesk-android.apk`
+- **iPhone / iPad:** `LumaDesk-iOS-unsigned.ipa` (instale via AltStore, SideStore, Sideloadly ou assine no Xcode)
 
 ### 2. Conexão via Cabo USB-C (Recomendado — menor latência, sem ADB)
 1. Conecte o tablet ao computador com um cabo **USB-C**.
