@@ -103,6 +103,8 @@ fun ProjectionScreen(
     onFitScreenChange: (Boolean) -> Unit,
     onTouchModeChange: (TouchMode) -> Unit,
     onToggleShortcutBar: () -> Unit,
+    onToggleAutoTouchKeyboard: () -> Unit,
+    onToggleWindowsKeyboard: () -> Unit,
     onMouseMove: (Float, Float) -> Unit,
     onMouseRelative: (Float, Float) -> Unit,
     onMouseDown: (Int) -> Unit,
@@ -620,6 +622,29 @@ fun ProjectionScreen(
                             onClick = {
                                 val next = TouchMode.entries[(state.touchMode.ordinal + 1) % TouchMode.entries.size]
                                 onTouchModeChange(next)
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        QuickToggleTile(
+                            modifier = Modifier.weight(1f),
+                            icon = Icons.Rounded.Keyboard,
+                            label = if (state.autoTouchKeyboard) "Teclado Auto" else "Teclado OFF",
+                            active = state.autoTouchKeyboard,
+                            onClick = onToggleAutoTouchKeyboard
+                        )
+                        QuickToggleTile(
+                            modifier = Modifier.weight(1f),
+                            icon = Icons.Rounded.Keyboard,
+                            label = "Teclado Win",
+                            active = false,
+                            onClick = {
+                                onToggleWindowsKeyboard()
+                                onHudExpandedChange(false)
                             }
                         )
                     }

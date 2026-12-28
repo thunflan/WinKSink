@@ -68,6 +68,8 @@ class MainActivity : ComponentActivity() {
                     onFitScreenChange = { LumaSessionController.setFitScreen(it) },
                     onTouchModeChange = { LumaSessionController.setTouchMode(it) },
                     onToggleShortcutBar = { LumaSessionController.toggleShortcutBar() },
+                    onToggleAutoTouchKeyboard = { LumaSessionController.toggleAutoTouchKeyboard() },
+                    onToggleWindowsKeyboard = { LumaSessionController.toggleWindowsKeyboard() },
                     onMouseMove = { nx, ny -> LumaSessionController.control()?.sendMouseMove(nx, ny) },
                     onMouseRelative = { dx, dy -> LumaSessionController.control()?.sendMouseRelative(dx, dy) },
                     onMouseDown = { btn -> LumaSessionController.control()?.sendMouseDown(btn) },

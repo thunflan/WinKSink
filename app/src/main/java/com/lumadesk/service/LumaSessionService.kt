@@ -73,7 +73,8 @@ data class LumaSessionState(
     val audioEnabled: Boolean = false,
     val fitScreen: Boolean = false, // false = manter proporção original, true = preencher tela
     val touchMode: TouchMode = TouchMode.WINDOWS_TOUCH,
-    val showShortcutBar: Boolean = false
+    val showShortcutBar: Boolean = false,
+    val autoTouchKeyboard: Boolean = false
 )
 
 /**
@@ -132,7 +133,8 @@ object LumaSessionController {
             audioEnabled = savedAudio,
             fitScreen = p.getBoolean("fit_screen", false),
             touchMode = TouchMode.entries[savedTouchOrdinal],
-            showShortcutBar = p.getBoolean("show_shortcut_bar", false)
+            showShortcutBar = p.getBoolean("show_shortcut_bar", false),
+            autoTouchKeyboard = p.getBoolean("auto_touch_keyboard", false)
         )
     }
 
@@ -157,7 +159,13 @@ object LumaSessionController {
 
         val ctrl = ControlChannelServer(
             onSyncReceived = { sync -> applyRemoteSync(sync) },
-            onRttMeasured = { rtt -> metrics.onRttUpdated(rtt) }
+            onRttMeasured = { rtt -> metrics.onRttUpdated(rtt) },
+            whoisInfoProvider = {
+                val model = (Build.MODEL ?: "Android").replace('|', ' ')
+                val screen = readScreenSize(ctx)
+                val hevcFlag = if (_state.value.hevcSupported) "1" else "0"
+                "LUMADESK_WHOIS_OK|$model|${LumaFrameProtocol.DEFAULT_MEDIA_PORT}|$screen|$hevcFlag"
+            }
         )
         controlServer = ctrl
         controlJob = s.launch { ctrl.start() }
@@ -177,8 +185,9 @@ object LumaSessionController {
                         statusMessage = "Conectado via $transport ($host)"
                     )
                 }
-                // Informa preferência local de áudio logo após conectar
+                // Informa preferências locais de áudio e teclado touch logo após conectar
                 ctrl.sendAudioToggle(_state.value.audioEnabled)
+                ctrl.sendAutoTouchKeyboard(_state.value.autoTouchKeyboard)
                 LumaSessionService.updateNotification(ctx, "Conectado via $transport ($host)")
             },
             onClientDisconnected = { reason ->
@@ -358,6 +367,17 @@ object LumaSessionController {
         _state.update { it.copy(showShortcutBar = next) }
     }
 
+    fun toggleAutoTouchKeyboard() {
+        val next = !_state.value.autoTouchKeyboard
+        prefs?.edit()?.putBoolean("auto_touch_keyboard", next)?.apply()
+        _state.update { it.copy(autoTouchKeyboard = next) }
+        controlServer?.sendAutoTouchKeyboard(next)
+    }
+
+    fun toggleWindowsKeyboard() {
+        controlServer?.sendToggleWindowsKeyboard()
+    }
+
     fun control(): ControlChannelServer? = controlServer
 
     private fun pushConfigToWindows() {
@@ -379,6 +399,7 @@ object LumaSessionController {
             ?.putInt("latency_mode", sync.latencyMode)
             ?.putString("codec", sync.codec)
             ?.putBoolean("audio_enabled", sync.audioEnabled)
+            ?.putBoolean("auto_touch_keyboard", sync.autoTouchKeyboard)
             ?.apply()
 
         _state.update {
@@ -387,7 +408,8 @@ object LumaSessionController {
                 targetFps = sync.fps,
                 latencyMode = sync.latencyMode.coerceIn(0, 2),
                 codec = if (sync.codec == "hevc" && it.hevcSupported) "hevc" else "h264",
-                audioEnabled = sync.audioEnabled
+                audioEnabled = sync.audioEnabled,
+                autoTouchKeyboard = sync.autoTouchKeyboard
             )
         }
     }

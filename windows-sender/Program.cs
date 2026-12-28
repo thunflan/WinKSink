@@ -12,7 +12,7 @@ internal static class Program
     private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         // Garante coordenadas físicas 1:1 em monitores com escala 125%/150%/200% (corrige toque/mouse deslocado)
         try { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); } catch { }
@@ -23,10 +23,20 @@ internal static class Program
             return;
         }
 
+        bool startMinimized = args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
         var app = new Application
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown
         };
-        app.Run(new MainWindow());
+        var window = new MainWindow(startMinimized);
+        if (startMinimized)
+        {
+            app.MainWindow = window;
+            app.Run();
+        }
+        else
+        {
+            app.Run(window);
+        }
     }
 }

@@ -64,13 +64,16 @@ public sealed class MainWindow : Window
     private readonly ComboBox _audioDeviceCombo = ObsidianTheme.CreateDarkComboBox(32);
     private readonly ComboBox _transportCombo = ObsidianTheme.CreateDarkComboBox(32);
     private readonly CheckBox _inputCheck;
+    private readonly CheckBox _autoTouchKbCheck;
     private readonly CheckBox _trayCheck;
+    private readonly CheckBox _startWithWindowsCheck;
     private readonly Border _logContainer;
     private readonly TextBox _logBox;
 
-    public MainWindow()
+    public MainWindow(bool startMinimized = false)
     {
         _settings = AppSettings.Load();
+        _settings.StartWithWindows = WindowsStartupHelper.IsEnabled();
         _coordinator = new StreamingCoordinator(_settings);
         _tray = new TrayController(
             onOpen: RestoreFromTray,
@@ -79,6 +82,11 @@ public sealed class MainWindow : Window
             onExit: () => Dispatcher.Invoke(ExitCompletely));
 
         Title = "LumaDesk";
+        try
+        {
+            Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri("pack://application:,,,/Assets/lumadesk.ico"));
+        }
+        catch { }
         Width = 470;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
@@ -130,9 +138,47 @@ public sealed class MainWindow : Window
         _inputCheck.Checked += (_, _) => SavePref(() => _settings.InputEnabled = true);
         _inputCheck.Unchecked += (_, _) => SavePref(() => _settings.InputEnabled = false);
 
+        _autoTouchKbCheck = ObsidianTheme.CreateDarkCheckBox("Abrir teclado na tela do Windows ao tocar", _settings.AutoTouchKeyboard);
+        _autoTouchKbCheck.Checked += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            SavePref(() => _settings.AutoTouchKeyboard = true);
+            _coordinator.NotifySettingsSync();
+        };
+        _autoTouchKbCheck.Unchecked += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            SavePref(() => _settings.AutoTouchKeyboard = false);
+            _coordinator.NotifySettingsSync();
+        };
+
         _trayCheck = ObsidianTheme.CreateDarkCheckBox("Minimizar para a bandeja ao transmitir/fechar", _settings.MinimizeToTray);
         _trayCheck.Checked += (_, _) => SavePref(() => _settings.MinimizeToTray = true);
         _trayCheck.Unchecked += (_, _) => SavePref(() => _settings.MinimizeToTray = false);
+
+        _startWithWindowsCheck = ObsidianTheme.CreateDarkCheckBox("Iniciar junto com o Windows (Zero-ADM)", _settings.StartWithWindows);
+        _startWithWindowsCheck.Checked += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            if (WindowsStartupHelper.SetEnabled(true))
+            {
+                SavePref(() => _settings.StartWithWindows = true);
+                AppendLog("[LumaDesk] Inicialização automática com o Windows ativada (HKCU, Zero-ADM).");
+            }
+            else
+            {
+                _suppressEvents = true;
+                _startWithWindowsCheck.IsChecked = false;
+                _suppressEvents = false;
+            }
+        };
+        _startWithWindowsCheck.Unchecked += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            WindowsStartupHelper.SetEnabled(false);
+            SavePref(() => _settings.StartWithWindows = false);
+            AppendLog("[LumaDesk] Inicialização automática com o Windows desativada.");
+        };
 
         _logBox = new TextBox
         {
@@ -457,9 +503,13 @@ public sealed class MainWindow : Window
         panel.Children.Add(grid);
 
         _inputCheck.Margin = new Thickness(0, 2, 0, 6);
-        _trayCheck.Margin = new Thickness(0, 0, 0, 10);
+        _autoTouchKbCheck.Margin = new Thickness(0, 0, 0, 6);
+        _trayCheck.Margin = new Thickness(0, 0, 0, 6);
+        _startWithWindowsCheck.Margin = new Thickness(0, 0, 0, 10);
         panel.Children.Add(_inputCheck);
+        panel.Children.Add(_autoTouchKbCheck);
         panel.Children.Add(_trayCheck);
+        panel.Children.Add(_startWithWindowsCheck);
 
         var toolsRow = new StackPanel { Orientation = Orientation.Horizontal };
         var adbBtn = ObsidianTheme.CreateRoundedButton(
@@ -677,7 +727,9 @@ public sealed class MainWindow : Window
 
         _autoConnectCheck.IsChecked = _settings.AutoConnect;
         _inputCheck.IsChecked = _settings.InputEnabled;
+        _autoTouchKbCheck.IsChecked = _settings.AutoTouchKeyboard;
         _trayCheck.IsChecked = _settings.MinimizeToTray;
+        _startWithWindowsCheck.IsChecked = _settings.StartWithWindows;
         _codecCombo.SelectedIndex = string.Equals(_settings.Codec, "hevc", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         _fpsCombo.SelectedIndex = Array.IndexOf([30, 60, 90, 120], _settings.Fps) is var fi and >= 0 ? fi : 1;
         _latencyCombo.SelectedIndex = Math.Clamp(_settings.LatencyMode, 0, 2);

@@ -299,10 +299,28 @@ public sealed class TabletDiscoveryService : IDisposable
             try { entry.Client.Dispose(); } catch { }
         }
 
+        // Fallback TCP WHOIS (100% Zero-ADM): descobre automaticamente o IP do Android mesmo quando o roteador/firewall bloqueia UDP!
+        if (results.Count == 0 && !token.IsCancellationRequested)
+        {
+            var tcpFound = await ProbeTcpSubnetAsync(hintAddress, targetKinds, token);
+            foreach (var ep in tcpFound)
+            {
+                if (seenIps.Add(ep.Ip))
+                {
+                    results.Add(ep);
+                }
+            }
+        }
+
         // Fallback se ADB estiver encaminhado mas UDP não atravessar forward (ADB encaminha TCP!)
         if (_adbForwarded && results.All(r => r.Transport != TabletTransportKind.UsbAdb))
         {
-            if (await CanTcpConnectAsync("127.0.0.1", LumaFrameProtocol.DefaultMediaPort, 250))
+            var adbEp = await TryTcpWhoisAsync("127.0.0.1", LumaFrameProtocol.DefaultControlPort, TabletTransportKind.UsbAdb, 300, token);
+            if (adbEp != null)
+            {
+                results.Add(adbEp);
+            }
+            else if (await CanTcpConnectAsync("127.0.0.1", LumaFrameProtocol.DefaultMediaPort, 250))
             {
                 results.Add(new TabletEndpoint(
                     DeviceName: "Tablet (USB ADB)",
@@ -316,6 +334,160 @@ public sealed class TabletDiscoveryService : IDisposable
         }
 
         return results.OrderBy(r => (int)r.Transport).ThenBy(r => r.DeviceName).ToList();
+    }
+
+    private async Task<List<TabletEndpoint>> ProbeTcpSubnetAsync(
+        IPAddress? hintAddress,
+        Dictionary<IPAddress, TabletTransportKind> targetKinds,
+        CancellationToken token)
+    {
+        var found = new List<TabletEndpoint>();
+        var candidates = new List<(string Ip, TabletTransportKind Kind)>();
+        var added = new HashSet<string>();
+
+        void AddCandidate(string ip, TabletTransportKind kind)
+        {
+            if (added.Add(ip)) candidates.Add((ip, kind));
+        }
+
+        // 1. Prioridade máxima: último IP conhecido + gateways/DHCP de Ancoragem USB
+        if (hintAddress != null)
+        {
+            AddCandidate(hintAddress.ToString(), ClassifyByReplyIp(hintAddress.ToString(), TabletTransportKind.WifiLan, targetKinds));
+        }
+        foreach (var kv in targetKinds.Where(k => k.Value == TabletTransportKind.UsbTethering))
+        {
+            AddCandidate(kv.Key.ToString(), TabletTransportKind.UsbTethering);
+        }
+
+        // Testa candidatos prioritários primeiro (retorna em <100ms se o tablet estiver no mesmo IP)
+        if (candidates.Count > 0)
+        {
+            var fastTasks = candidates.Select(c =>
+                TryTcpWhoisAsync(c.Ip, LumaFrameProtocol.DefaultControlPort, c.Kind, 350, token)).ToArray();
+            var fastResults = await Task.WhenAll(fastTasks);
+            foreach (var ep in fastResults)
+            {
+                if (ep != null) found.Add(ep);
+            }
+            if (found.Count > 0) return found;
+        }
+
+        // 2. Varredura paralela rápida no /24 privado local (encontra o Android automaticamente mesmo se o IP mudou por DHCP!)
+        var sweepTargets = new List<(string Ip, TabletTransportKind Kind)>();
+        try
+        {
+            foreach (var nif in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nif.OperationalStatus != OperationalStatus.Up) continue;
+                if (nif.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+                var desc = $"{nif.Name} {nif.Description}".ToLowerInvariant();
+                if (desc.Contains("vethernet") || desc.Contains("wsl") || desc.Contains("hyper-v") ||
+                    desc.Contains("virtualbox") || desc.Contains("vmware") || desc.Contains("docker"))
+                    continue;
+
+                bool isUsb = IsUsbTetherInterface(nif);
+                var kind = isUsb ? TabletTransportKind.UsbTethering : TabletTransportKind.WifiLan;
+                foreach (var uni in nif.GetIPProperties().UnicastAddresses)
+                {
+                    if (uni.Address.AddressFamily != AddressFamily.InterNetwork || !IsPrivateIpv4(uni.Address))
+                        continue;
+                    var b = uni.Address.GetAddressBytes();
+                    byte selfLast = b[3];
+                    for (int host = 1; host <= 254; host++)
+                    {
+                        if (host == selfLast) continue;
+                        var ip = $"{b[0]}.{b[1]}.{b[2]}.{host}";
+                        if (added.Add(ip)) sweepTargets.Add((ip, kind));
+                    }
+                }
+            }
+        }
+        catch { }
+
+        if (sweepTargets.Count == 0) return found;
+
+        using var sem = new SemaphoreSlim(64);
+        using var sweepCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var foundLock = new object();
+
+        var tasks = sweepTargets.Select(async target =>
+        {
+            if (sweepCts.IsCancellationRequested) return;
+            try
+            {
+                await sem.WaitAsync(sweepCts.Token);
+            }
+            catch { return; }
+
+            try
+            {
+                if (sweepCts.IsCancellationRequested) return;
+                var ep = await TryTcpWhoisAsync(target.Ip, LumaFrameProtocol.DefaultControlPort, target.Kind, 320, sweepCts.Token);
+                if (ep != null)
+                {
+                    lock (foundLock) found.Add(ep);
+                    // Achou o tablet — encerra o restante da varredura imediatamente!
+                    sweepCts.Cancel();
+                }
+            }
+            finally
+            {
+                sem.Release();
+            }
+        }).ToArray();
+
+        try { await Task.WhenAll(tasks); } catch { }
+        return found;
+    }
+
+    private static async Task<TabletEndpoint?> TryTcpWhoisAsync(
+        string ip,
+        int controlPort,
+        TabletTransportKind kind,
+        int timeoutMs,
+        CancellationToken token)
+    {
+        try
+        {
+            using var tcp = new TcpClient { NoDelay = true };
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            cts.CancelAfter(timeoutMs);
+            await tcp.ConnectAsync(ip, controlPort, cts.Token);
+            if (!tcp.Connected) return null;
+
+            var stream = tcp.GetStream();
+            var req = Encoding.UTF8.GetBytes("WHOIS\n");
+            await stream.WriteAsync(req, cts.Token);
+            await stream.FlushAsync(cts.Token);
+
+            var buf = new byte[256];
+            int n = await stream.ReadAsync(buf, cts.Token);
+            if (n <= 0) return null;
+
+            var line = Encoding.UTF8.GetString(buf, 0, n).Trim();
+            if (!line.StartsWith("LUMADESK_WHOIS_OK|", StringComparison.Ordinal))
+                return null;
+
+            var parts = line.Split('|');
+            string name = parts.Length >= 2 && !string.IsNullOrWhiteSpace(parts[1]) ? parts[1] : "Tablet Android";
+            int mediaPort = parts.Length >= 3 && int.TryParse(parts[2], out var mp) ? mp : LumaFrameProtocol.DefaultMediaPort;
+            string screen = parts.Length >= 4 && !string.IsNullOrWhiteSpace(parts[3]) ? parts[3] : "—";
+            bool hevcOk = parts.Length >= 5 && parts[4] == "1";
+
+            return new TabletEndpoint(
+                DeviceName: name,
+                Ip: ip,
+                MediaPort: mediaPort,
+                ControlPort: controlPort,
+                ScreenSize: screen,
+                HevcSupported: hevcOk,
+                Transport: kind);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static bool IsPrivateIpv4(IPAddress ip)

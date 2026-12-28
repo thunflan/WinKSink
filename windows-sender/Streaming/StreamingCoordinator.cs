@@ -484,7 +484,32 @@ public sealed class StreamingCoordinator : IDisposable
                 if (parts[1].Length > 0 && int.TryParse(parts[2], out var slot) &&
                     TryFloat(parts[3], out var tx) && TryFloat(parts[4], out var ty))
                 {
-                    _input.InjectTouch(parts[1][0], slot, mon.X, mon.Y, mon.Width, mon.Height, tx, ty);
+                    char touchAction = parts[1][0];
+                    _input.InjectTouch(touchAction, slot, mon.X, mon.Y, mon.Width, mon.Height, tx, ty);
+                    if (touchAction == 'U' && slot == 0 && _settings.AutoTouchKeyboard)
+                    {
+                        WindowsTouchKeyboard.ScheduleShowIfTextFocused();
+                    }
+                }
+                break;
+
+            case "OSK" when parts.Length >= 2:
+                if (string.Equals(parts[1], "toggle", StringComparison.OrdinalIgnoreCase))
+                {
+                    WindowsTouchKeyboard.Toggle();
+                    Log("Teclado virtual do Windows alternado pelo tablet.");
+                }
+                else
+                {
+                    bool enableAutoKb = parts[1] == "1";
+                    if (_settings.AutoTouchKeyboard != enableAutoKb)
+                    {
+                        _settings.AutoTouchKeyboard = enableAutoKb;
+                        _settings.Save();
+                        RemoteSettingsChanged?.Invoke();
+                        SendSyncToAndroid();
+                        Log($"Teclado automático ao tocar: {(enableAutoKb ? "ATIVADO" : "DESATIVADO")}");
+                    }
                 }
                 break;
 
@@ -581,10 +606,15 @@ public sealed class StreamingCoordinator : IDisposable
         }
     }
 
+    public void NotifySettingsSync()
+    {
+        if (IsConnected) SendSyncToAndroid();
+    }
+
     private void SendSyncToAndroid()
     {
         var p = _settings.CurrentPreset;
-        SendControlLine($"SYNC {_settings.Fps} {p.Bitrate} {_settings.LatencyMode} {p.ScalePercent} {_settings.Codec} {(_settings.AudioEnabled ? 1 : 0)}");
+        SendControlLine($"SYNC {_settings.Fps} {p.Bitrate} {_settings.LatencyMode} {p.ScalePercent} {_settings.Codec} {(_settings.AudioEnabled ? 1 : 0)} {(_settings.AutoTouchKeyboard ? 1 : 0)}");
     }
 
     private void SendControlLine(string line)

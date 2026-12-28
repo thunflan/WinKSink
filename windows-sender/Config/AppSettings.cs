@@ -29,6 +29,8 @@ public sealed class AppSettings
     public bool AudioEnabled { get; set; } = false;
     public string AudioDeviceId { get; set; } = ""; // "" = saída padrão do Windows
     public bool InputEnabled { get; set; } = true;
+    public bool AutoTouchKeyboard { get; set; } = false;
+    public bool StartWithWindows { get; set; } = false;
 
     public QualityPreset CurrentPreset =>
         QualityPresets[Math.Clamp(QualityIndex, 0, QualityPresets.Length - 1)];
