@@ -1,0 +1,49 @@
+name: Build LumaDesk iOS & iPadOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-receiver
+        run: xcodegen generate
+
+      - name: Build LumaDesk.app (iphoneos, unsigned)
+        working-directory: ios-receiver
+        run: |
+          xcodebuild \
+            -project LumaDesk.xcodeproj \
+            -scheme LumaDesk \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$PWD/build" \
+            build
+
+      - name: Package unsigned IPA (AltStore / SideStore / Sideloadly)
+        working-directory: ios-receiver
+        run: |
+          mkdir -p Payload
+          cp -R build/LumaDesk.app Payload/LumaDesk.app
+          zip -qr LumaDesk-iOS-unsigned.ipa Payload
+
+      - name: Upload iOS/iPadOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumaDesk-iOS-unsigned-ipa
+          path: ios-receiver/LumaDesk-iOS-unsigned.ipa

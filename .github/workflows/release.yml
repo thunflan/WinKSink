@@ -153,8 +153,51 @@ jobs:
           name: release-desktop-unix
           path: dist-unix/*.tar.gz
 
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          CLEAN="${TAG#v}"
+          CLEAN="${CLEAN#V}"
+          echo "version=$CLEAN" >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate and build iOS/iPadOS IPA
+        working-directory: ios-receiver
+        run: |
+          sed -i '' 's/MARKETING_VERSION: ".*"/MARKETING_VERSION: "${{ steps.ver.outputs.version }}"/' project.yml
+          xcodegen generate
+          xcodebuild \
+            -project LumaDesk.xcodeproj \
+            -scheme LumaDesk \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$PWD/build" \
+            build
+          mkdir -p Payload
+          cp -R build/LumaDesk.app Payload/LumaDesk.app
+          zip -qr LumaDesk-iOS-unsigned.ipa Payload
+
+      - name: Upload iOS/iPadOS release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: ios-receiver/LumaDesk-iOS-unsigned.ipa
+
   publish-release:
-    needs: [build-windows, build-android, build-desktop-unix]
+    needs: [build-windows, build-android, build-desktop-unix, build-ios]
     runs-on: ubuntu-latest
     steps:
       - name: Download Windows assets
@@ -173,6 +216,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: release-desktop-unix
+          path: release-assets
+
+      - name: Download iOS & iPadOS asset
+        uses: actions/download-artifact@v4
+        with:
+          name: release-ios
           path: release-assets
 
       - name: Publish GitHub Release
