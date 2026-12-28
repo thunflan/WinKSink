@@ -45,6 +45,7 @@ public sealed class MainWindow : Window
     private readonly Border _transportBadge = new() { CornerRadius = new CornerRadius(999), Padding = new Thickness(9, 3, 9, 3), Visibility = Visibility.Collapsed };
     private readonly TextBlock _transportBadgeText = new() { FontFamily = ObsidianTheme.UiFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold };
     private readonly StackPanel _manualIpPanel = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
+    private readonly ComboBox _tabletPickerCombo = ObsidianTheme.CreateDarkComboBox(32);
     private readonly TextBox _ipBox = ObsidianTheme.CreateDarkTextBox("IP do tablet");
     private readonly ComboBox _monitorCombo = ObsidianTheme.CreateDarkComboBox();
     private readonly ComboBox _engineCombo = ObsidianTheme.CreateDarkComboBox(32);
@@ -236,14 +237,21 @@ public sealed class MainWindow : Window
         _coordinator.StateChanged += snap => Dispatcher.Invoke(() => OnSessionStateChanged(snap));
         _coordinator.LogLine += line => Dispatcher.Invoke(() => AppendLog(line));
         _coordinator.RemoteSettingsChanged += () => Dispatcher.Invoke(SyncControlsFromSettings);
+        _coordinator.PinProvider = (host, err) => Dispatcher.Invoke(() =>
+        {
+            if (!IsVisible) RestoreFromTray();
+            var res = PinPromptDialog.ShowPrompt(this, _selectedTablet?.DeviceName ?? host, err);
+            return (res.Confirmed, res.Pin, res.RememberDevice);
+        });
 
         SourceInitialized += (_, _) => ApplyWindowChromeHints();
         Closing += OnWindowClosing;
         Closed += (_, _) => Cleanup();
 
+        _discovery.SetIdentity(_settings.ClientId, Environment.MachineName);
         _discovery.SetHintIp(_settings.LastIp);
         _discovery.Start();
-        AppendLog("[LumaDesk] Pronto • modo 100% Zero-ADM ativo.");
+        AppendLog("[LumaDesk] Pronto • modo 100% Zero-ADM ativo • pareamento protegido por PIN.");
     }
 
     private UIElement BuildRootLayout()
@@ -349,6 +357,21 @@ public sealed class MainWindow : Window
         Grid.SetColumn(tabletActions, 1);
         tabletTop.Children.Add(tabletActions);
         tabletStack.Children.Add(tabletTop);
+
+        _tabletPickerCombo.Margin = new Thickness(0, 8, 0, 0);
+        _tabletPickerCombo.Visibility = Visibility.Collapsed;
+        _tabletPickerCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents) return;
+            if (_tabletPickerCombo.SelectedItem is TabletEndpoint chosen)
+            {
+                _selectedTablet = chosen;
+                _ipBox.Text = chosen.Ip;
+                _discovery.SetHintIp(chosen.Ip);
+                UpdateTabletCardUI();
+            }
+        };
+        tabletStack.Children.Add(_tabletPickerCombo);
 
         _ipBox.Width = 240;
         _ipBox.Text = _settings.LastIp;
@@ -570,9 +593,26 @@ public sealed class MainWindow : Window
             catch { }
         };
 
+        var forgetPinsBtn = ObsidianTheme.CreateRoundedButton(
+            "Esquecer PINs",
+            ObsidianTheme.BgElevated,
+            ObsidianTheme.Danger,
+            cornerRadius: 8,
+            padding: new Thickness(10, 6, 10, 6),
+            border: ObsidianTheme.BorderSubtle,
+            fontSize: 11.5);
+        forgetPinsBtn.Margin = new Thickness(8, 0, 0, 0);
+        forgetPinsBtn.Click += (_, _) =>
+        {
+            _settings.TrustedTablets.Clear();
+            _settings.Save();
+            AppendLog("[LumaDesk] Pareamentos salvos removidos — próximo acesso pedirá PIN.");
+        };
+
         toolsRow.Children.Add(adbBtn);
         toolsRow.Children.Add(diagBtn);
         toolsRow.Children.Add(copyLogBtn);
+        toolsRow.Children.Add(forgetPinsBtn);
         panel.Children.Add(toolsRow);
         panel.Children.Add(_logContainer);
 
@@ -742,18 +782,30 @@ public sealed class MainWindow : Window
 
     private void OnDevicesUpdated(List<TabletEndpoint> devices)
     {
+        _suppressEvents = true;
+        _tabletPickerCombo.Items.Clear();
+        foreach (var d in devices) _tabletPickerCombo.Items.Add(d);
+        _tabletPickerCombo.Visibility = devices.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+
+        TabletEndpoint? requestedByTablet = devices.FirstOrDefault(d => d.ConnectRequestedByTablet);
+
         if (devices.Count > 0)
         {
-            var best = devices[0];
-            if (_selectedTablet == null || _selectedTablet.Transport != TabletTransportKind.Manual ||
-                best.Transport is TabletTransportKind.UsbTethering or TabletTransportKind.UsbAdb)
+            var preferred = requestedByTablet
+                ?? (_selectedTablet != null ? devices.FirstOrDefault(d => d.Ip == _selectedTablet.Ip) : null)
+                ?? devices[0];
+
+            if (_selectedTablet == null || requestedByTablet != null ||
+                _selectedTablet.Transport != TabletTransportKind.Manual ||
+                preferred.Transport is TabletTransportKind.UsbTethering or TabletTransportKind.UsbAdb)
             {
-                _selectedTablet = best;
-                _ipBox.Text = best.Ip;
-                _discovery.SetHintIp(best.Ip);
+                _selectedTablet = preferred;
+                _ipBox.Text = preferred.Ip;
+                _discovery.SetHintIp(preferred.Ip);
                 _manualIpExpanded = false;
                 _manualIpPanel.Visibility = Visibility.Collapsed;
             }
+            _tabletPickerCombo.SelectedItem = _selectedTablet;
         }
         else if (_selectedTablet?.Transport != TabletTransportKind.Manual)
         {
@@ -764,11 +816,26 @@ public sealed class MainWindow : Window
                 _manualIpPanel.Visibility = Visibility.Visible;
             }
         }
+        _suppressEvents = false;
 
         UpdateTabletCardUI();
 
-        if (_settings.AutoConnect && !_userManuallyDisconnected && !_coordinator.IsActive && _selectedTablet != null &&
-            _selectedTablet.Transport != TabletTransportKind.Manual)
+        // 1. Se o usuário clicou em "Conectar" direto no tablet, inicia a conexão imediatamente!
+        if (requestedByTablet != null && !_coordinator.IsActive)
+        {
+            _userManuallyDisconnected = false;
+            AppendLog($"[LumaDesk] Solicitação de conexão recebida de {requestedByTablet.DeviceName} ({requestedByTablet.Ip}).");
+            StartSelectedSession();
+            return;
+        }
+
+        // 2. Segurança: Auto-conectar só dispara automaticamente para tablets já pareados (TrustedTablets)
+        bool isTrusted = _selectedTablet != null &&
+            !string.IsNullOrEmpty(_selectedTablet.TabletId) &&
+            _settings.TrustedTablets.ContainsKey(_selectedTablet.TabletId);
+
+        if (_settings.AutoConnect && isTrusted && !_userManuallyDisconnected && !_coordinator.IsActive &&
+            _selectedTablet != null && _selectedTablet.Transport != TabletTransportKind.Manual)
         {
             StartSelectedSession();
         }

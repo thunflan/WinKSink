@@ -58,6 +58,14 @@ enum class TouchMode(val label: String) {
     DISABLED("Off")
 }
 
+data class DiscoveredPc(
+    val pcId: String,
+    val pcName: String,
+    val ip: String,
+    val isTrusted: Boolean,
+    val lastSeenMs: Long
+)
+
 data class LumaSessionState(
     val isListening: Boolean = false,
     val isConnected: Boolean = false,
@@ -65,6 +73,10 @@ data class LumaSessionState(
     val connectedHost: String = "",
     val statusMessage: String = "Pronto para conectar",
     val endpoints: List<NetworkEndpoint> = emptyList(),
+    val discoveredPcs: List<DiscoveredPc> = emptyList(),
+    val pairingPin: String = "",
+    val trustedCount: Int = 0,
+    val pendingConnectPcId: String = "",
     val qualityIndex: Int = 2, // Alta (14M / 100%)
     val targetFps: Int = 60,
     val latencyMode: Int = 0, // 0=Zero (Direto), 1=Equilibrado (Choreographer), 2=Estável
@@ -84,6 +96,10 @@ data class LumaSessionState(
 object LumaSessionController {
     private const val PREFS_NAME = "lumadesk_prefs"
     private const val RECONNECT_GRACE_MS = 5_000L
+    private const val PC_EXPIRE_MS = 12_000L
+    private const val CONNECT_REQ_TTL_MS = 18_000L
+    private const val MAX_PIN_ATTEMPTS = 5
+    private const val PIN_LOCKOUT_MS = 10_000L
 
     val metrics = StreamMetrics()
     private val audioPlayer = LowLatencyAudioPlayer()
@@ -110,12 +126,40 @@ object LumaSessionController {
     private var endpointPollJob: Job? = null
     private var reconnectGraceJob: Job? = null
 
+    private val secLock = Any()
+    private var tabletId: String = ""
+    private var currentPin: String = ""
+    private val trustedSecrets = HashMap<String, String>() // clientId -> secretHex
+    private val seenPcs = HashMap<String, DiscoveredPc>()  // pcId -> DiscoveredPc
+    private var pendingConnectPcId: String = ""
+    private var pendingConnectExpiresMs: Long = 0L
+    private var activeSessionToken: String? = null
+    private var activeSessionIp: String? = null
+    private var failedPinAttempts: Int = 0
+    private var pinLockedUntilMs: Long = 0L
+
     fun init(context: Context) {
         if (appContext != null) return
         val ctx = context.applicationContext
         appContext = ctx
         val p = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = p
+
+        synchronized(secLock) {
+            tabletId = p.getString("tablet_id", null)?.takeIf { it.length >= 8 }
+                ?: com.lumadesk.security.LumaAuth.generateRandomHex(8).also {
+                    p.edit().putString("tablet_id", it).apply()
+                }
+            currentPin = com.lumadesk.security.LumaAuth.generatePin6()
+            trustedSecrets.clear()
+            val savedSet = p.getStringSet("trusted_clients", emptySet()) ?: emptySet()
+            for (entry in savedSet) {
+                val idx = entry.indexOf(':')
+                if (idx > 0 && idx + 1 < entry.length) {
+                    trustedSecrets[entry.substring(0, idx)] = entry.substring(idx + 1)
+                }
+            }
+        }
 
         val hevcOk = LowLatencyVideoDecoder.isHardwareHevcSupported()
         val savedAudio = p.getBoolean("audio_enabled", false)
@@ -125,6 +169,8 @@ object LumaSessionController {
         audioPlayer.setEnabled(savedAudio)
         _state.value = LumaSessionState(
             endpoints = NetworkAddresses.listEndpoints(),
+            pairingPin = currentPin,
+            trustedCount = trustedSecrets.size,
             qualityIndex = p.getInt("quality_index", 2).coerceIn(0, QUALITY_PRESETS.lastIndex),
             targetFps = p.getInt("target_fps", 60),
             latencyMode = p.getInt("latency_mode", 0).coerceIn(0, 2),
@@ -136,6 +182,175 @@ object LumaSessionController {
             showShortcutBar = p.getBoolean("show_shortcut_bar", false),
             autoTouchKeyboard = p.getBoolean("auto_touch_keyboard", false)
         )
+    }
+
+    fun regeneratePin() {
+        val nextPin = synchronized(secLock) {
+            failedPinAttempts = 0
+            pinLockedUntilMs = 0L
+            currentPin = com.lumadesk.security.LumaAuth.generatePin6()
+            currentPin
+        }
+        _state.update { it.copy(pairingPin = nextPin) }
+    }
+
+    fun clearTrustedClients() {
+        synchronized(secLock) {
+            trustedSecrets.clear()
+            prefs?.edit()?.putStringSet("trusted_clients", emptySet())?.apply()
+            seenPcs.entries.forEach { e ->
+                seenPcs[e.key] = e.value.copy(isTrusted = false)
+            }
+        }
+        publishDiscoveredPcs()
+        _state.update { it.copy(trustedCount = 0, statusMessage = "Dispositivos pareados removidos") }
+    }
+
+    fun requestConnectToPc(pcId: String) {
+        synchronized(secLock) {
+            pendingConnectPcId = pcId
+            pendingConnectExpiresMs = System.currentTimeMillis() + CONNECT_REQ_TTL_MS
+        }
+        val pcName = synchronized(secLock) { seenPcs[pcId]?.pcName } ?: "PC"
+        _state.update {
+            it.copy(
+                pendingConnectPcId = pcId,
+                statusMessage = "Solicitando conexão de $pcName..."
+            )
+        }
+    }
+
+    private fun getActiveConnectRequestPcId(): String {
+        synchronized(secLock) {
+            if (pendingConnectPcId.isEmpty()) return ""
+            if (System.currentTimeMillis() > pendingConnectExpiresMs) {
+                pendingConnectPcId = ""
+                _state.update { it.copy(pendingConnectPcId = "") }
+                return ""
+            }
+            return pendingConnectPcId
+        }
+    }
+
+    private fun recordPcSeen(pcId: String, pcName: String, ip: String) {
+        val cleanId = com.lumadesk.security.LumaAuth.sanitizeField(pcId, "pc", 32)
+        val cleanName = com.lumadesk.security.LumaAuth.sanitizeField(pcName, "Windows PC", 40)
+        val now = System.currentTimeMillis()
+        synchronized(secLock) {
+            val trusted = trustedSecrets.containsKey(cleanId)
+            seenPcs[cleanId] = DiscoveredPc(cleanId, cleanName, ip, trusted, now)
+        }
+        publishDiscoveredPcs()
+    }
+
+    private fun publishDiscoveredPcs() {
+        val now = System.currentTimeMillis()
+        val list = synchronized(secLock) {
+            seenPcs.entries.removeAll { now - it.value.lastSeenMs > PC_EXPIRE_MS }
+            seenPcs.values.sortedWith(compareByDescending<DiscoveredPc> { it.isTrusted }.thenBy { it.pcName })
+        }
+        _state.update { cur ->
+            if (cur.discoveredPcs != list) cur.copy(discoveredPcs = list) else cur
+        }
+    }
+
+    private fun saveTrustedLocked() {
+        val encoded = trustedSecrets.entries.map { "${it.key}:${it.value}" }.toSet()
+        prefs?.edit()?.putStringSet("trusted_clients", encoded)?.apply()
+    }
+
+    private fun handleVerifyAuth(
+        clientId: String,
+        pcName: String,
+        serverNonce: String,
+        proofHex: String,
+        peerIp: String
+    ): String? {
+        recordPcSeen(clientId, pcName, peerIp)
+        synchronized(secLock) {
+            val secretHex = trustedSecrets[clientId] ?: return null
+            val expected = com.lumadesk.security.LumaAuth.computeAuthProof(secretHex, clientId, tabletId, serverNonce)
+            if (!com.lumadesk.security.LumaAuth.fixedTimeEqualsHex(expected, proofHex)) return null
+            val token = com.lumadesk.security.LumaAuth.generateRandomHex(16)
+            activeSessionToken = token
+            activeSessionIp = peerIp
+            pendingConnectPcId = ""
+            udpReceiver?.setAllowedRemoteIp(peerIp)
+            _state.update { it.copy(pendingConnectPcId = "") }
+            return token
+        }
+    }
+
+    private fun handleVerifyPair(
+        clientId: String,
+        pcName: String,
+        serverNonce: String,
+        clientNonce: String,
+        proofHex: String,
+        remember: Boolean,
+        peerIp: String
+    ): com.lumadesk.network.PairOutcome {
+        recordPcSeen(clientId, pcName, peerIp)
+        val now = System.currentTimeMillis()
+        synchronized(secLock) {
+            if (now < pinLockedUntilMs) {
+                val waitSec = ((pinLockedUntilMs - now) / 1000L + 1L).toInt().coerceAtLeast(1)
+                return com.lumadesk.network.PairOutcome.Locked(waitSec)
+            }
+            val pinKey = com.lumadesk.security.LumaAuth.derivePinKey(currentPin, tabletId, serverNonce)
+            val expectedProof = com.lumadesk.security.LumaAuth.computePairProof(pinKey, clientId, clientNonce)
+            if (!com.lumadesk.security.LumaAuth.fixedTimeEqualsHex(expectedProof, proofHex)) {
+                failedPinAttempts++
+                if (failedPinAttempts >= MAX_PIN_ATTEMPTS) {
+                    failedPinAttempts = 0
+                    pinLockedUntilMs = now + PIN_LOCKOUT_MS
+                    currentPin = com.lumadesk.security.LumaAuth.generatePin6()
+                    _state.update { it.copy(pairingPin = currentPin) }
+                    return com.lumadesk.network.PairOutcome.Locked((PIN_LOCKOUT_MS / 1000L).toInt())
+                }
+                return com.lumadesk.network.PairOutcome.BadPin
+            }
+
+            failedPinAttempts = 0
+            if (remember) {
+                val sharedSecret = com.lumadesk.security.LumaAuth.deriveSharedSecretHex(
+                    pinKey, clientId, tabletId, serverNonce, clientNonce
+                )
+                trustedSecrets[clientId] = sharedSecret
+                saveTrustedLocked()
+                seenPcs[clientId]?.let { seenPcs[clientId] = it.copy(isTrusted = true) }
+            }
+            // Gira o PIN após um pareamento bem-sucedido (one-time PIN)
+            currentPin = com.lumadesk.security.LumaAuth.generatePin6()
+            val token = com.lumadesk.security.LumaAuth.generateRandomHex(16)
+            activeSessionToken = token
+            activeSessionIp = peerIp
+            pendingConnectPcId = ""
+            udpReceiver?.setAllowedRemoteIp(peerIp)
+            val count = trustedSecrets.size
+            val newPin = currentPin
+            _state.update { it.copy(pairingPin = newPin, trustedCount = count, pendingConnectPcId = "") }
+            publishDiscoveredPcs()
+            return com.lumadesk.network.PairOutcome.Ok(token)
+        }
+    }
+
+    private fun validateMediaToken(token: String, peerIp: String): Boolean {
+        synchronized(secLock) {
+            val expected = activeSessionToken ?: return false
+            val expectedIp = activeSessionIp ?: return false
+            return expectedIp == peerIp && com.lumadesk.security.LumaAuth.fixedTimeEqualsHex(expected, token)
+        }
+    }
+
+    private fun handleSessionClosed(token: String) {
+        synchronized(secLock) {
+            if (activeSessionToken == token) {
+                activeSessionToken = null
+                activeSessionIp = null
+                udpReceiver?.setAllowedRemoteIp(null)
+            }
+        }
     }
 
     fun startListening(context: Context) {
@@ -158,14 +373,22 @@ object LumaSessionController {
         }
 
         val ctrl = ControlChannelServer(
+            tabletId = tabletId,
             onSyncReceived = { sync -> applyRemoteSync(sync) },
             onRttMeasured = { rtt -> metrics.onRttUpdated(rtt) },
             whoisInfoProvider = {
-                val model = (Build.MODEL ?: "Android").replace('|', ' ')
+                val model = com.lumadesk.security.LumaAuth.sanitizeField(Build.MODEL, "Android", 36)
                 val screen = readScreenSize(ctx)
                 val hevcFlag = if (_state.value.hevcSupported) "1" else "0"
-                "LUMADESK_WHOIS_OK|$model|${LumaFrameProtocol.DEFAULT_MEDIA_PORT}|$screen|$hevcFlag"
-            }
+                val reqPc = getActiveConnectRequestPcId()
+                "LUMADESK_WHOIS_OK|$model|${LumaFrameProtocol.DEFAULT_MEDIA_PORT}|$screen|$hevcFlag|$tabletId|$reqPc"
+            },
+            onPcSeen = { pcId, pcName, ip -> recordPcSeen(pcId, pcName, ip) },
+            verifyAuth = { clientId, pcName, nonce, proof, ip -> handleVerifyAuth(clientId, pcName, nonce, proof, ip) },
+            verifyPair = { clientId, pcName, sNonce, cNonce, proof, rem, ip ->
+                handleVerifyPair(clientId, pcName, sNonce, cNonce, proof, rem, ip)
+            },
+            onSessionClosed = { tok -> handleSessionClosed(tok) }
         )
         controlServer = ctrl
         controlJob = s.launch { ctrl.start() }
@@ -173,15 +396,18 @@ object LumaSessionController {
         val stream = LumaStreamServer(
             metrics = metrics,
             audioPlayer = audioPlayer,
+            validateSessionToken = { tok, ip -> validateMediaToken(tok, ip) },
             onClientConnected = { host, transport ->
                 reconnectGraceJob?.cancel()
                 reconnectGraceJob = null
                 udpReceiver?.resetReassembler()
+                udpReceiver?.setAllowedRemoteIp(host)
                 _state.update {
                     it.copy(
                         isConnected = true,
                         isReconnecting = false,
                         connectedHost = host,
+                        pendingConnectPcId = "",
                         statusMessage = "Conectado via $transport ($host)"
                     )
                 }
@@ -250,7 +476,10 @@ object LumaSessionController {
         udpJob = s.launch { udp.start() }
 
         val disc = DiscoveryResponder(
+            tabletId = tabletId,
             screenSizeProvider = { readScreenSize(ctx) },
+            connectRequestedPcProvider = { getActiveConnectRequestPcId() },
+            onPcSeen = { pcId, pcName, ip -> recordPcSeen(pcId, pcName, ip) },
             onBindError = { err ->
                 _state.update { it.copy(statusMessage = err) }
             }
@@ -264,6 +493,7 @@ object LumaSessionController {
                 _state.update { cur ->
                     if (cur.endpoints != updated) cur.copy(endpoints = updated) else cur
                 }
+                publishDiscoveredPcs()
                 delay(2_000)
             }
         }

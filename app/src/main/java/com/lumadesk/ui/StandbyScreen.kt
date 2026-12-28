@@ -45,9 +45,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.lumadesk.network.NetworkEndpoint
 import com.lumadesk.network.TransportKind
 import com.lumadesk.protocol.LumaFrameProtocol
+import com.lumadesk.service.DiscoveredPc
 import com.lumadesk.service.LumaSessionState
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -58,7 +61,10 @@ import java.util.Locale
 fun StandbyScreen(
     state: LumaSessionState,
     onStartListening: () -> Unit,
-    onStopListening: () -> Unit
+    onStopListening: () -> Unit,
+    onConnectPc: (String) -> Unit = {},
+    onRegeneratePin: () -> Unit = {},
+    onClearTrusted: () -> Unit = {}
 ) {
     var clockText by remember { mutableStateOf(formatTime()) }
     LaunchedEffect(Unit) {
@@ -70,6 +76,11 @@ fun StandbyScreen(
 
     val usbEndpoint = state.endpoints.firstOrNull { it.kind == TransportKind.USB_TETHER }
     val displayEndpoints = state.endpoints.take(3)
+    val formattedPin = if (state.pairingPin.length == 6) {
+        "${state.pairingPin.substring(0, 3)} ${state.pairingPin.substring(3, 6)}"
+    } else {
+        state.pairingPin.ifEmpty { "------" }
+    }
 
     Box(
         modifier = Modifier
@@ -152,8 +163,10 @@ fun StandbyScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .widthIn(max = 520.dp)
-                .fillMaxWidth(),
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 38.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Surface(
@@ -180,7 +193,7 @@ fun StandbyScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 28.dp, vertical = 26.dp),
+                            .padding(horizontal = 28.dp, vertical = 22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                     Text(
@@ -195,19 +208,104 @@ fun StandbyScreen(
                         text = when {
                             state.statusMessage.contains("Erro", ignoreCase = true) ||
                                 state.statusMessage.contains("ocupada", ignoreCase = true) -> state.statusMessage
+                            state.pendingConnectPcId.isNotEmpty() -> state.statusMessage
                             usbEndpoint != null -> "Cabo USB-C detectado • prioridade automática"
-                            else -> "Descoberta automática via USB-C ou Wi-Fi"
+                            else -> "Descoberta automática via USB-C ou Wi-Fi • Conexão protegida por PIN"
                         },
                         color = when {
                             state.statusMessage.contains("Erro", ignoreCase = true) ||
                                 state.statusMessage.contains("ocupada", ignoreCase = true) -> ObsidianColors.Danger
-                            usbEndpoint != null -> ObsidianColors.Accent
+                            usbEndpoint != null || state.pendingConnectPcId.isNotEmpty() -> ObsidianColors.Accent
                             else -> ObsidianColors.TextSecondary
                         },
                         fontSize = 13.sp
                     )
 
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(16.dp))
+
+                    // Bloco de segurança: PIN de 6 dígitos (usado apenas na 1ª conexão)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ObsidianColors.BgElevated)
+                            .border(1.dp, ObsidianColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "PIN DE PAREAMENTO (1ª CONEXÃO)",
+                                color = ObsidianColors.TextMuted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.6.sp
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = formattedPin,
+                                color = ObsidianColors.Accent,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 2.sp
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onRegeneratePin,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ObsidianColors.BgSurface,
+                                    contentColor = ObsidianColors.TextSecondary
+                                ),
+                                border = BorderStroke(1.dp, ObsidianColors.BorderSubtle),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Novo PIN", fontSize = 11.5.sp)
+                            }
+                            if (state.trustedCount > 0) {
+                                Button(
+                                    onClick = onClearTrusted,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ObsidianColors.DangerSoft,
+                                        contentColor = ObsidianColors.Danger
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Esquecer (${state.trustedCount})", fontSize = 11.5.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    // PCs encontrados na rede rodando LumaDesk (conectar direto pelo tablet!)
+                    if (state.discoveredPcs.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "COMPUTADORES NA REDE",
+                                color = ObsidianColors.TextMuted,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.6.sp
+                            )
+                            state.discoveredPcs.forEach { pc ->
+                                DiscoveredPcRow(
+                                    pc = pc,
+                                    connecting = state.pendingConnectPcId == pc.pcId,
+                                    onConnect = { onConnectPc(pc.pcId) }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
 
                     if (displayEndpoints.isEmpty()) {
                         Box(
@@ -236,7 +334,7 @@ fun StandbyScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(18.dp))
 
                     var showDiag by remember { mutableStateOf(false) }
                     val diagLines by com.lumadesk.stats.DiagLog.lines.collectAsState()
@@ -412,6 +510,76 @@ private fun EndpointRow(endpoint: NetworkEndpoint, highlighted: Boolean) {
                 color = ObsidianColors.TextMuted,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiscoveredPcRow(
+    pc: DiscoveredPc,
+    connecting: Boolean,
+    onConnect: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (pc.isTrusted) ObsidianColors.AccentSoft else ObsidianColors.BgElevated)
+            .border(
+                1.dp,
+                if (pc.isTrusted) ObsidianColors.Accent.copy(alpha = 0.45f) else ObsidianColors.BorderSubtle,
+                RoundedCornerShape(12.dp)
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = pc.pcName,
+                    color = ObsidianColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (pc.isTrusted) ObsidianColors.SuccessSoft else ObsidianColors.BgSurface)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (pc.isTrusted) "Pareado" else "Novo",
+                        color = if (pc.isTrusted) ObsidianColors.Success else ObsidianColors.TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            Text(
+                text = pc.ip,
+                color = ObsidianColors.TextMuted,
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Button(
+            onClick = onConnect,
+            enabled = !connecting,
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = ObsidianColors.Accent,
+                contentColor = ObsidianColors.BgCanvas
+            ),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = if (connecting) "Conectando..." else "Conectar",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
             )
         }
     }

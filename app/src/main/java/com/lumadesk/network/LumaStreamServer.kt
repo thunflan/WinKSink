@@ -25,6 +25,7 @@ class LumaStreamServer(
     private val port: Int = LumaFrameProtocol.DEFAULT_MEDIA_PORT,
     private val metrics: StreamMetrics,
     private val audioPlayer: LowLatencyAudioPlayer,
+    private val validateSessionToken: (token: String, peerIp: String) -> Boolean,
     private val onClientConnected: (host: String, transport: String) -> Unit,
     private val onClientDisconnected: (reason: String) -> Unit,
     private val onKeyframeNeeded: () -> Unit,
@@ -33,6 +34,7 @@ class LumaStreamServer(
     companion object {
         const val TAG = "LumaStreamServer"
         private const val SO_TIMEOUT_MS = 12_000
+        private const val AUTH_TIMEOUT_MS = 5_000
     }
 
     @Volatile private var running = false
@@ -107,18 +109,40 @@ class LumaStreamServer(
             while (running) {
                 val sock = server.accept()
                 sock.tcpNoDelay = true
-                sock.soTimeout = SO_TIMEOUT_MS
+                sock.soTimeout = AUTH_TIMEOUT_MS
                 sock.receiveBufferSize = receiveBufferForMode(latencyMode)
+
+                val host = sock.inetAddress?.hostAddress ?: ""
+                val input = DataInputStream(BufferedInputStream(sock.getInputStream(), 64 * 1024))
+                val authOk = try {
+                    val authPkt = LumaFrameProtocol.readFrame(input, ByteArray(256))
+                    if (authPkt != null && authPkt.type == LumaFrameProtocol.TYPE_AUTH && authPkt.length in 16..128) {
+                        val token = String(authPkt.data, 0, authPkt.length, Charsets.UTF_8).trim()
+                        validateSessionToken(token, host)
+                    } else {
+                        false
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+
+                if (!authOk) {
+                    Log.w(TAG, "Conexão de mídia não autenticada rejeitada de $host")
+                    com.lumadesk.stats.DiagLog.error("SEC", "Conexão de mídia rejeitada ($host)")
+                    try { sock.close() } catch (_: Exception) {}
+                    continue
+                }
+
+                sock.soTimeout = SO_TIMEOUT_MS
                 clientSocket = sock
 
-                val host = sock.inetAddress?.hostAddress ?: "windows"
                 val transport = NetworkAddresses.classifyPeerHost(host)
                 metrics.onTransportChanged(transport)
                 com.lumadesk.stats.DiagLog.onTcpConnected("$host ($transport)")
-                Log.i(TAG, "Cliente Windows conectado: $host ($transport)")
+                Log.i(TAG, "Cliente Windows autenticado: $host ($transport)")
                 onClientConnected(host, transport)
 
-                readClientLoop(sock)
+                readClientLoop(sock, input)
 
                 try { sock.close() } catch (_: Exception) {}
                 clientSocket = null
@@ -145,8 +169,7 @@ class LumaStreamServer(
         }
     }
 
-    private fun readClientLoop(sock: Socket) {
-        val input = DataInputStream(BufferedInputStream(sock.getInputStream(), 64 * 1024))
+    private fun readClientLoop(sock: Socket, input: DataInputStream) {
         val reusable = ByteArray(256 * 1024)
 
         try {

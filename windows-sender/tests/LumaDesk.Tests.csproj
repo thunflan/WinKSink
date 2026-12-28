@@ -11,6 +11,7 @@
     <Compile Include="../Protocol/LumaFrameProtocol.cs" Link="LumaFrameProtocol.cs" />
     <Compile Include="../Protocol/AnnexBSplitter.cs" Link="AnnexBSplitter.cs" />
     <Compile Include="../Protocol/LumaUdpFec.cs" Link="LumaUdpFec.cs" />
+    <Compile Include="../Security/LumaAuth.cs" Link="LumaAuth.cs" />
   </ItemGroup>
 
   <ItemGroup>

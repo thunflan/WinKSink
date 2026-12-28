@@ -48,6 +48,9 @@ public sealed class StreamingCoordinator : IDisposable
     public event Action<SessionSnapshot>? StateChanged;
     public event Action<string>? LogLine;
     public event Action? RemoteSettingsChanged;
+    public Func<string, string?, (bool Confirmed, string Pin, bool Remember)>? PinProvider { get; set; }
+
+    private sealed class AuthAbortedException(string message) : Exception(message);
 
     public StreamingCoordinator(AppSettings settings)
     {
@@ -150,6 +153,12 @@ public sealed class StreamingCoordinator : IDisposable
                     await RunSingleConnectionAsync(ffmpegPath, host, mediaPort, controlPort, token);
                     attempt = 0;
                 }
+                catch (AuthAbortedException aex)
+                {
+                    Log($"Autenticação encerrada: {aex.Message}");
+                    EmitState(false, false, aex.Message, "");
+                    break;
+                }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
                     break;
@@ -198,6 +207,28 @@ public sealed class StreamingCoordinator : IDisposable
 
         try
         {
+            // 1. Conecta primeiro no canal de controle (:47999) para autenticar via CHALLENGE -> AUTH/PAIR
+            using var ctrlTcp = new TcpClient { NoDelay = true };
+            using (var ctrlConnectCts = CancellationTokenSource.CreateLinkedTokenSource(connToken))
+            {
+                ctrlConnectCts.CancelAfter(4000);
+                try
+                {
+                    await ctrlTcp.ConnectAsync(host, controlPort, ctrlConnectCts.Token);
+                }
+                catch (OperationCanceledException) when (!connToken.IsCancellationRequested)
+                {
+                    throw new TimeoutException("Tempo limite de 4s excedido no canal de controle (verifique IP, Wi-Fi ou cabo USB-C).");
+                }
+            }
+
+            var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+            using var ctrlReader = new StreamReader(ctrlTcp.GetStream(), utf8NoBom);
+            var ctrlWriter = new StreamWriter(ctrlTcp.GetStream(), utf8NoBom) { AutoFlush = true, NewLine = "\n" };
+
+            var sessionToken = await AuthenticateControlChannelAsync(ctrlReader, ctrlWriter, host, connToken);
+
+            // 2. Agora conecta no canal de mídia (:47989) e envia imediatamente o sessionToken (TYPE_AUTH)
             using var mediaTcp = new TcpClient { NoDelay = true };
             using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(connToken))
             {
@@ -208,21 +239,22 @@ public sealed class StreamingCoordinator : IDisposable
                 }
                 catch (OperationCanceledException) when (!connToken.IsCancellationRequested)
                 {
-                    throw new TimeoutException("Tempo limite de 4s excedido (verifique IP, Wi-Fi/rede convidada ou cabo USB-C).");
+                    throw new TimeoutException("Tempo limite de 4s excedido no canal de mídia.");
                 }
             }
 
             mediaTcp.SendBufferSize = SendBufferForMode(_settings.LatencyMode);
             var mediaStream = mediaTcp.GetStream();
             var writer = new LumaFrameWriter(mediaStream);
+            writer.WriteAuthToken(sessionToken);
             _activeWriter = writer;
             IsConnected = true;
 
-            Log($"Conectado a {host}:{mediaPort} ({_activeTransport})");
+            Log($"Conectado e autenticado em {host}:{mediaPort} ({_activeTransport})");
             EmitCurrentConnectedState();
 
-            // Tarefa paralela do canal de controle (:9001)
-            var ctrlTask = Task.Run(() => RunControlLoopAsync(host, controlPort, connCts), connToken);
+            // Tarefa paralela do canal de controle (:47999) já autenticado
+            var ctrlTask = Task.Run(() => RunAuthenticatedControlLoopAsync(ctrlReader, ctrlWriter, controlPort, connCts), connToken);
 
             // Heartbeat contínuo (evita timeout de 12s em telas totalmente estáticas)
             var hbTask = Task.Run(async () =>
@@ -406,21 +438,111 @@ public sealed class StreamingCoordinator : IDisposable
         }
     }
 
-    private async Task RunControlLoopAsync(string host, int controlPort, CancellationTokenSource connCts)
+    private async Task<string> AuthenticateControlChannelAsync(
+        StreamReader reader,
+        StreamWriter writer,
+        string host,
+        CancellationToken token)
+    {
+        // Sinaliza conexão de controle (evita espera de sonda WHOIS no Android)
+        await writer.WriteLineAsync("HELLO");
+
+        string? challengeLine;
+        using (var c = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            c.CancelAfter(5000);
+            challengeLine = await reader.ReadLineAsync(c.Token);
+        }
+        if (string.IsNullOrWhiteSpace(challengeLine))
+            throw new IOException("Tablet encerrou a conexão antes do desafio de segurança.");
+
+        var cParts = challengeLine.TrimStart('\uFEFF').Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (cParts.Length < 3 || cParts[0] != "CHALLENGE")
+            throw new IOException($"Resposta inesperada do tablet: {challengeLine}");
+
+        var tabletId = cParts[1].Trim();
+        var serverNonce = cParts[2].Trim();
+        var pcName = LumaDesk.Security.LumaAuth.SanitizeField(Environment.MachineName, 40);
+        var clientId = _settings.ClientId;
+
+        // 1. Tenta autenticação automática com segredo salvo (sem pedir PIN novamente!)
+        if (_settings.TrustedTablets.TryGetValue(tabletId, out var savedSecret) && !string.IsNullOrWhiteSpace(savedSecret))
+        {
+            var authProof = LumaDesk.Security.LumaAuth.ComputeAuthProof(savedSecret, clientId, tabletId, serverNonce);
+            await writer.WriteLineAsync($"AUTH|{clientId}|{pcName}|{authProof}");
+
+            var resp = (await reader.ReadLineAsync(token))?.TrimStart('\uFEFF').Trim() ?? "";
+            if (resp.StartsWith("AUTH_OK ", StringComparison.Ordinal))
+            {
+                Log("Dispositivo reconhecido (pareamento salvo — PIN dispensado).");
+                return resp["AUTH_OK ".Length..].Trim();
+            }
+
+            // Segredo revogado no tablet: remove localmente e segue para pareamento por PIN
+            _settings.TrustedTablets.Remove(tabletId);
+            _settings.Save();
+            Log("Pareamento revogado no tablet — solicitando novo PIN.");
+        }
+
+        // 2. Primeira conexão (ou pareamento revogado): solicita PIN de 6 dígitos
+        if (PinProvider == null)
+            throw new AuthAbortedException("Pareamento por PIN necessário.");
+
+        string? lastError = null;
+        while (!token.IsCancellationRequested)
+        {
+            EmitState(true, false, $"Aguardando PIN do tablet ({host})...", "");
+            var prompt = PinProvider(host, lastError);
+            if (!prompt.Confirmed)
+            {
+                throw new AuthAbortedException("Pareamento cancelado pelo usuário.");
+            }
+
+            var pinKey = LumaDesk.Security.LumaAuth.DerivePinKey(prompt.Pin, tabletId, serverNonce);
+            var clientNonce = LumaDesk.Security.LumaAuth.GenerateRandomHex(16);
+            var pairProof = LumaDesk.Security.LumaAuth.ComputePairProof(pinKey, clientId, clientNonce);
+            await writer.WriteLineAsync($"PAIR|{clientId}|{pcName}|{clientNonce}|{pairProof}|{(prompt.Remember ? 1 : 0)}");
+
+            var resp = (await reader.ReadLineAsync(token))?.TrimStart('\uFEFF').Trim() ?? "";
+            if (resp.StartsWith("AUTH_OK ", StringComparison.Ordinal))
+            {
+                if (prompt.Remember)
+                {
+                    var sharedSecret = LumaDesk.Security.LumaAuth.DeriveSharedSecretHex(
+                        pinKey, clientId, tabletId, serverNonce, clientNonce);
+                    _settings.TrustedTablets[tabletId] = sharedSecret;
+                    _settings.Save();
+                    Log("Pareamento salvo — próximas conexões não pedirão PIN.");
+                }
+                return resp["AUTH_OK ".Length..].Trim();
+            }
+
+            if (resp.StartsWith("AUTH_ERR BAD_PIN", StringComparison.Ordinal))
+            {
+                lastError = "PIN incorreto. Confira o código na tela do tablet e tente novamente.";
+                continue;
+            }
+
+            if (resp.StartsWith("AUTH_ERR LOCKED", StringComparison.Ordinal))
+            {
+                throw new AuthAbortedException("Muitas tentativas de PIN incorretas. Aguarde alguns segundos e confira o novo PIN no tablet.");
+            }
+
+            throw new AuthAbortedException($"Falha na autenticação ({resp}).");
+        }
+
+        throw new OperationCanceledException(token);
+    }
+
+    private async Task RunAuthenticatedControlLoopAsync(
+        StreamReader reader,
+        StreamWriter writer,
+        int controlPort,
+        CancellationTokenSource connCts)
     {
         var token = connCts.Token;
         try
         {
-            using var tcp = new TcpClient { NoDelay = true };
-            using (var c = CancellationTokenSource.CreateLinkedTokenSource(token))
-            {
-                c.CancelAfter(2500);
-                await tcp.ConnectAsync(host, controlPort, c.Token);
-            }
-
-            var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-            using var reader = new StreamReader(tcp.GetStream(), utf8NoBom);
-            var writer = new StreamWriter(tcp.GetStream(), utf8NoBom) { AutoFlush = true, NewLine = "\n" };
             lock (_ctrlWriteLock) _controlWriter = writer;
 
             SendSyncToAndroid();

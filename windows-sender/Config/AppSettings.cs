@@ -31,6 +31,8 @@ public sealed class AppSettings
     public bool InputEnabled { get; set; } = true;
     public bool AutoTouchKeyboard { get; set; } = false;
     public bool StartWithWindows { get; set; } = false;
+    public string ClientId { get; set; } = "";
+    public Dictionary<string, string> TrustedTablets { get; set; } = new();
 
     public QualityPreset CurrentPreset =>
         QualityPresets[Math.Clamp(QualityIndex, 0, QualityPresets.Length - 1)];
@@ -53,6 +55,7 @@ public sealed class AppSettings
 
     public static AppSettings Load()
     {
+        AppSettings result = new();
         try
         {
             var path = ResolveSettingsPath();
@@ -68,12 +71,19 @@ public sealed class AppSettings
                     loaded.Codec = string.Equals(loaded.Codec, "hevc", StringComparison.OrdinalIgnoreCase) ? "hevc" : "h264";
                     if (loaded.Port == 9000) loaded.Port = 47989; // migração automática para padrão Sunshine
                     loaded.Port = Math.Clamp(loaded.Port, 1, 65534);
-                    return loaded;
+                    loaded.TrustedTablets ??= new Dictionary<string, string>();
+                    result = loaded;
                 }
             }
         }
         catch { }
-        return new AppSettings();
+
+        if (string.IsNullOrWhiteSpace(result.ClientId) || result.ClientId.Length < 8)
+        {
+            result.ClientId = LumaDesk.Security.LumaAuth.GenerateRandomHex(8);
+            result.Save();
+        }
+        return result;
     }
 
     public void Save()

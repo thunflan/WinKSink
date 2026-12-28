@@ -22,7 +22,9 @@ public sealed record TabletEndpoint(
     int ControlPort,
     string ScreenSize,
     bool HevcSupported,
-    TabletTransportKind Transport)
+    TabletTransportKind Transport,
+    string TabletId = "",
+    bool ConnectRequestedByTablet = false)
 {
     public string TransportLabel => Transport switch
     {
@@ -31,15 +33,16 @@ public sealed record TabletEndpoint(
         TabletTransportKind.WifiLan => "Wi-Fi",
         _ => "Manual"
     };
+
+    public override string ToString() => $"{DeviceName} ({Ip} • {TransportLabel})";
 }
 
 /// <summary>
-/// Descoberta automática 100% Zero-ADM (sem abrir portas servidoras no Windows):
-/// 1) Cria um UdpClient por interface IPv4 ativa (evita que broadcast saia em adaptador Hyper-V/WSL/VPN).
-/// 2) Envia sondas para gateway/DHCP do USB Tethering, broadcast dirigido, 255.255.255.255 e LastIp.
-/// 3) Se ainda não achou, faz varredura UDP unicast rápida no /24 privado (bypassa filtro de broadcast de roteadores Wi-Fi).
-/// 4) Verifica silenciosamente se há dispositivo ADB online e aplica adb forward.
-/// 5) Ordena automaticamente: USB Tethering > USB ADB > Wi-Fi.
+/// Descoberta automática bidirecional 100% Zero-ADM (sem abrir portas servidoras no Windows):
+/// 1) Anuncia a identidade deste PC (clientId|pcName) nas sondas UDP :47997 e TCP WHOIS :47999,
+///    permitindo que o app Android liste este PC na rede e inicie a conexão direto pelo tablet.
+/// 2) Recebe de volta tabletId, resolução, suporte HEVC e eventual pedido de conexão do tablet.
+/// 3) Se UDP estiver bloqueado no roteador, varre o /24 local via TCP WHOIS paralelo em ~1s.
 /// </summary>
 public sealed class TabletDiscoveryService : IDisposable
 {
@@ -48,6 +51,8 @@ public sealed class TabletDiscoveryService : IDisposable
     private long _lastAdbCheckTicks;
     private bool _adbForwarded;
     private volatile string _hintIp = "";
+    private volatile string _clientId = "";
+    private volatile string _pcName = "Windows PC";
     private int _cycleCount;
     private bool _hadDeviceLastCycle;
 
@@ -56,6 +61,12 @@ public sealed class TabletDiscoveryService : IDisposable
     public void SetHintIp(string? ip)
     {
         _hintIp = (ip ?? "").Trim();
+    }
+
+    public void SetIdentity(string clientId, string pcName)
+    {
+        _clientId = LumaDesk.Security.LumaAuth.SanitizeField(clientId, 32);
+        _pcName = LumaDesk.Security.LumaAuth.SanitizeField(pcName, 40);
     }
 
     public void Start()
@@ -120,7 +131,10 @@ public sealed class TabletDiscoveryService : IDisposable
         _cycleCount++;
         bool doUnicastSweep = !_hadDeviceLastCycle || (_cycleCount % 2 == 1);
 
-        var probeBytes = Encoding.UTF8.GetBytes(LumaFrameProtocol.DiscoverRequest);
+        var probeText = string.IsNullOrEmpty(_clientId)
+            ? LumaFrameProtocol.DiscoverRequest
+            : $"{LumaFrameProtocol.DiscoverRequest}|{_clientId}|{_pcName}";
+        var probeBytes = Encoding.UTF8.GetBytes(probeText);
         var clients = new List<(UdpClient Client, TabletTransportKind Kind)>();
         var targetKinds = new Dictionary<IPAddress, TabletTransportKind>();
         var results = new List<TabletEndpoint>();
@@ -273,6 +287,10 @@ public sealed class TabletDiscoveryService : IDisposable
                     int mediaPort = int.TryParse(parts[2], out var mp) ? mp : LumaFrameProtocol.DefaultMediaPort;
                     int ctrlPort = int.TryParse(parts[3], out var cp) ? cp : LumaFrameProtocol.DefaultControlPort;
                     bool hevcOk = parts[5] == "1";
+                    string tabletId = parts.Length >= 7 ? parts[6].Trim() : "";
+                    string reqPcId = parts.Length >= 8 ? parts[7].Trim() : "";
+                    bool reqMe = !string.IsNullOrEmpty(_clientId) &&
+                        string.Equals(reqPcId, _clientId, StringComparison.OrdinalIgnoreCase);
 
                     lock (resLock)
                     {
@@ -284,7 +302,9 @@ public sealed class TabletDiscoveryService : IDisposable
                             ControlPort: ctrlPort,
                             ScreenSize: parts[4],
                             HevcSupported: hevcOk,
-                            Transport: kind));
+                            Transport: kind,
+                            TabletId: tabletId,
+                            ConnectRequestedByTablet: reqMe));
                     }
                 }
                 catch (OperationCanceledException) { break; }
@@ -441,7 +461,7 @@ public sealed class TabletDiscoveryService : IDisposable
         return found;
     }
 
-    private static async Task<TabletEndpoint?> TryTcpWhoisAsync(
+    private async Task<TabletEndpoint?> TryTcpWhoisAsync(
         string ip,
         int controlPort,
         TabletTransportKind kind,
@@ -457,11 +477,14 @@ public sealed class TabletDiscoveryService : IDisposable
             if (!tcp.Connected) return null;
 
             var stream = tcp.GetStream();
-            var req = Encoding.UTF8.GetBytes("WHOIS\n");
+            var whoisLine = string.IsNullOrEmpty(_clientId)
+                ? "WHOIS\n"
+                : $"WHOIS|{_clientId}|{_pcName}\n";
+            var req = Encoding.UTF8.GetBytes(whoisLine);
             await stream.WriteAsync(req, cts.Token);
             await stream.FlushAsync(cts.Token);
 
-            var buf = new byte[256];
+            var buf = new byte[320];
             int n = await stream.ReadAsync(buf, cts.Token);
             if (n <= 0) return null;
 
@@ -474,6 +497,10 @@ public sealed class TabletDiscoveryService : IDisposable
             int mediaPort = parts.Length >= 3 && int.TryParse(parts[2], out var mp) ? mp : LumaFrameProtocol.DefaultMediaPort;
             string screen = parts.Length >= 4 && !string.IsNullOrWhiteSpace(parts[3]) ? parts[3] : "—";
             bool hevcOk = parts.Length >= 5 && parts[4] == "1";
+            string tabletId = parts.Length >= 6 ? parts[5].Trim() : "";
+            string reqPcId = parts.Length >= 7 ? parts[6].Trim() : "";
+            bool reqMe = !string.IsNullOrEmpty(_clientId) &&
+                string.Equals(reqPcId, _clientId, StringComparison.OrdinalIgnoreCase);
 
             return new TabletEndpoint(
                 DeviceName: name,
@@ -482,7 +509,9 @@ public sealed class TabletDiscoveryService : IDisposable
                 ControlPort: controlPort,
                 ScreenSize: screen,
                 HevcSupported: hevcOk,
-                Transport: kind);
+                Transport: kind,
+                TabletId: tabletId,
+                ConnectRequestedByTablet: reqMe);
         }
         catch
         {

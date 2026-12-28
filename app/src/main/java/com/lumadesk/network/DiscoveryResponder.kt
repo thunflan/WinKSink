@@ -16,7 +16,10 @@ import java.net.InetSocketAddress
  */
 class DiscoveryResponder(
     private val port: Int = LumaFrameProtocol.DEFAULT_DISCOVERY_PORT,
+    private val tabletId: String,
     private val screenSizeProvider: () -> String,
+    private val connectRequestedPcProvider: () -> String = { "" },
+    private val onPcSeen: (pcId: String, pcName: String, ip: String) -> Unit = { _, _, _ -> },
     private val onBindError: (String) -> Unit = {}
 ) {
     companion object {
@@ -70,14 +73,24 @@ class DiscoveryResponder(
                     if (srcAddr == null || srcPort !in 1..65535 || packet.length <= 0) continue
 
                     val msg = String(packet.data, packet.offset, packet.length, Charsets.UTF_8).trim()
-                    if (msg == LumaFrameProtocol.DISCOVER_REQUEST) {
+                    if (msg == LumaFrameProtocol.DISCOVER_REQUEST ||
+                        msg.startsWith("${LumaFrameProtocol.DISCOVER_REQUEST}|")
+                    ) {
+                        val reqParts = msg.split('|')
+                        val peerIp = srcAddr.hostAddress ?: ""
+                        if (reqParts.size >= 3 && reqParts[1].isNotBlank() && peerIp.isNotBlank()) {
+                            onPcSeen(reqParts[1].trim(), reqParts[2].trim(), peerIp)
+                        }
+
                         val replyText = listOf(
                             LumaFrameProtocol.DISCOVER_RESPONSE_PREFIX,
                             deviceName,
                             LumaFrameProtocol.DEFAULT_MEDIA_PORT.toString(),
                             LumaFrameProtocol.DEFAULT_CONTROL_PORT.toString(),
                             screenSizeProvider(),
-                            hevcSupported.toString()
+                            hevcSupported.toString(),
+                            tabletId,
+                            connectRequestedPcProvider()
                         ).joinToString("|")
                         val bytes = replyText.toByteArray(Charsets.UTF_8)
                         val reply = DatagramPacket(bytes, bytes.size, srcAddr, srcPort)

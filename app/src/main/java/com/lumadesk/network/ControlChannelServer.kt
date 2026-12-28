@@ -24,19 +24,30 @@ data class SyncSettings(
     val autoTouchKeyboard: Boolean = false
 )
 
+sealed class PairOutcome {
+    data class Ok(val sessionToken: String) : PairOutcome()
+    data object BadPin : PairOutcome()
+    data class Locked(val waitSeconds: Int) : PairOutcome()
+}
+
 /**
  * Canal TCP :47999 bidirecional de controle e entrada (Android <-> Windows).
  *
- * Envia mouse, touchpad, multi-touch (PT_TOUCH), stylus Windows Ink (PT_PEN),
- * teclado físico + Unicode ABNT2, OSK (teclado na tela do Windows), CFG, AUD, IDR e PING.
- * Recebe SYNC (mantém o HUD sincronizado com o Windows), PONG (mede RTT)
- * e responde sondas leves WHOIS (descoberta automática de IP via TCP quando UDP é bloqueado).
+ * Segurança:
+ * - Exige CHALLENGE -> AUTH (HMAC-SHA256 com segredo salvo) ou PAIR (PIN de 6 dígitos sem tráfego em texto puro).
+ * - Nenhuma conexão não autenticada pode substituir a sessão ativa ou injetar comandos.
+ * - Responde sondas leves WHOIS|<pcId>|<pcName> (descoberta bidirecional TCP quando UDP é bloqueado).
  */
 class ControlChannelServer(
     private val port: Int = LumaFrameProtocol.DEFAULT_CONTROL_PORT,
+    private val tabletId: String,
     private val onSyncReceived: (SyncSettings) -> Unit = {},
     private val onRttMeasured: (Int) -> Unit = {},
-    private val whoisInfoProvider: () -> String = { "LUMADESK_WHOIS_OK|Android|${LumaFrameProtocol.DEFAULT_MEDIA_PORT}|1920x1080|1" }
+    private val whoisInfoProvider: () -> String = { "LUMADESK_WHOIS_OK|Android|${LumaFrameProtocol.DEFAULT_MEDIA_PORT}|1920x1080|1|$tabletId|" },
+    private val onPcSeen: (pcId: String, pcName: String, ip: String) -> Unit = { _, _, _ -> },
+    private val verifyAuth: (clientId: String, pcName: String, serverNonce: String, proofHex: String, peerIp: String) -> String?,
+    private val verifyPair: (clientId: String, pcName: String, serverNonce: String, clientNonce: String, proofHex: String, remember: Boolean, peerIp: String) -> PairOutcome,
+    private val onSessionClosed: (sessionToken: String) -> Unit = {}
 ) {
     companion object {
         const val TAG = "LumaControlServer"
@@ -83,30 +94,119 @@ class ControlChannelServer(
     }
 
     private fun handleAcceptedSocket(sock: Socket) {
+        var sessionToken: String? = null
         try {
+            val peerIp = sock.inetAddress?.hostAddress ?: ""
             val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
-            // Verifica rapidamente se é uma sonda de descoberta TCP (WHOIS) sem derrubar sessão ativa
-            sock.soTimeout = 450
-            val firstRaw: String? = try {
+            val rawOut = BufferedOutputStream(sock.getOutputStream(), 2048)
+
+            // Verifica rapidamente se é uma sonda de descoberta TCP (WHOIS) sem tocar na sessão ativa
+            sock.soTimeout = 350
+            val probeRaw: String? = try {
                 reader.readLine()
             } catch (_: java.net.SocketTimeoutException) {
                 null
             }
-            sock.soTimeout = 0
-
-            val firstLine = firstRaw?.trimStart('\uFEFF')?.trim()
-            if (firstLine == "WHOIS") {
+            val probeLine = probeRaw?.trimStart('\uFEFF')?.trim()
+            if (probeLine != null && (probeLine == "WHOIS" || probeLine.startsWith("WHOIS|"))) {
+                val wParts = probeLine.split('|')
+                if (wParts.size >= 3 && wParts[1].isNotBlank() && peerIp.isNotBlank()) {
+                    onPcSeen(wParts[1].trim(), wParts[2].trim(), peerIp)
+                }
                 try {
                     val reply = whoisInfoProvider().trim() + "\n"
-                    val out = sock.getOutputStream()
-                    out.write(reply.toByteArray(Charsets.UTF_8))
-                    out.flush()
+                    rawOut.write(reply.toByteArray(Charsets.UTF_8))
+                    rawOut.flush()
                 } catch (_: Exception) {}
                 try { sock.close() } catch (_: Exception) {}
                 return
             }
 
-            // Conexão real de controle: substitui eventual sessão anterior
+            // Fase obrigatória de autenticação CHALLENGE -> AUTH / PAIR (antes de substituir qualquer sessão ativa!)
+            val serverNonce = com.lumadesk.security.LumaAuth.generateRandomHex(16)
+            rawOut.write("CHALLENGE $tabletId $serverNonce\n".toByteArray(Charsets.UTF_8))
+            rawOut.flush()
+
+            sock.soTimeout = 90_000
+            var pendingFirstLine: String? = if (!probeLine.isNullOrEmpty() &&
+                !probeLine.startsWith("HELLO")
+            ) probeLine else null
+
+            authLoop@ while (running && !sock.isClosed && sessionToken == null) {
+                val authLine = pendingFirstLine ?: (reader.readLine()?.trimStart('\uFEFF')?.trim() ?: break)
+                pendingFirstLine = null
+                if (authLine.isEmpty() || authLine.startsWith("HELLO")) continue
+
+                val parts = authLine.split('|')
+                when (parts[0]) {
+                    "AUTH" -> {
+                        // AUTH|<clientId>|<pcName>|<proofHex>
+                        if (parts.size < 4) {
+                            rawOut.write("AUTH_ERR BAD_FORMAT\n".toByteArray(Charsets.UTF_8))
+                            rawOut.flush()
+                            break@authLoop
+                        }
+                        val clientId = parts[1].trim()
+                        val pcName = parts[2].trim()
+                        val proofHex = parts[3].trim()
+                        val tok = verifyAuth(clientId, pcName, serverNonce, proofHex, peerIp)
+                        if (tok != null) {
+                            sessionToken = tok
+                            rawOut.write("AUTH_OK $tok\n".toByteArray(Charsets.UTF_8))
+                            rawOut.flush()
+                        } else {
+                            // Dispositivo ainda não pareado (ou revogado): pede pareamento por PIN no mesmo socket
+                            rawOut.write("AUTH_NEED_PIN\n".toByteArray(Charsets.UTF_8))
+                            rawOut.flush()
+                        }
+                    }
+
+                    "PAIR" -> {
+                        // PAIR|<clientId>|<pcName>|<clientNonce>|<proofHex>|<remember:0|1>
+                        if (parts.size < 6) {
+                            rawOut.write("AUTH_ERR BAD_FORMAT\n".toByteArray(Charsets.UTF_8))
+                            rawOut.flush()
+                            break@authLoop
+                        }
+                        val clientId = parts[1].trim()
+                        val pcName = parts[2].trim()
+                        val clientNonce = parts[3].trim()
+                        val proofHex = parts[4].trim()
+                        val remember = parts[5].trim() == "1"
+                        when (val outcome = verifyPair(clientId, pcName, serverNonce, clientNonce, proofHex, remember, peerIp)) {
+                            is PairOutcome.Ok -> {
+                                sessionToken = outcome.sessionToken
+                                rawOut.write("AUTH_OK ${outcome.sessionToken}\n".toByteArray(Charsets.UTF_8))
+                                rawOut.flush()
+                            }
+                            PairOutcome.BadPin -> {
+                                rawOut.write("AUTH_ERR BAD_PIN\n".toByteArray(Charsets.UTF_8))
+                                rawOut.flush()
+                            }
+                            is PairOutcome.Locked -> {
+                                rawOut.write("AUTH_ERR LOCKED ${outcome.waitSeconds}\n".toByteArray(Charsets.UTF_8))
+                                rawOut.flush()
+                                break@authLoop
+                            }
+                        }
+                    }
+
+                    else -> {
+                        rawOut.write("AUTH_NEED_PIN\n".toByteArray(Charsets.UTF_8))
+                        rawOut.flush()
+                    }
+                }
+            }
+
+            val validToken = sessionToken
+            if (validToken == null) {
+                try { sock.close() } catch (_: Exception) {}
+                return
+            }
+
+            sock.soTimeout = 0
+
+            // Somente após autenticação bem-sucedida promove este socket como sessão ativa
             synchronized(sessionLock) {
                 val prev = clientSocket
                 if (prev != null && prev !== sock) {
@@ -116,11 +216,8 @@ class ControlChannelServer(
                 connected = true
                 sendQueue.clear()
             }
-            Log.i(TAG, "Controle conectado: ${sock.inetAddress?.hostAddress}")
-
-            if (!firstLine.isNullOrEmpty()) {
-                processControlLine(firstLine)
-            }
+            Log.i(TAG, "Controle autenticado: $peerIp")
+            com.lumadesk.stats.DiagLog.log("SEC", "Sessão autenticada: $peerIp")
 
             val readerThread = Thread({
                 readLoop(sock, reader)
@@ -136,21 +233,20 @@ class ControlChannelServer(
                 start()
             }
 
-            val out = BufferedOutputStream(sock.getOutputStream(), 2048)
             try {
                 clientLoop@ while (running && !sock.isClosed && clientSocket === sock) {
                     val msg = sendQueue.poll(1000, TimeUnit.MILLISECONDS) ?: continue
                     if (msg === POISON_PILL || msg.isEmpty()) break
-                    out.write(msg.toByteArray(Charsets.UTF_8))
+                    rawOut.write(msg.toByteArray(Charsets.UTF_8))
                     while (true) {
                         val next = sendQueue.poll() ?: break
                         if (next === POISON_PILL || next.isEmpty()) {
-                            out.flush()
+                            rawOut.flush()
                             break@clientLoop
                         }
-                        out.write(next.toByteArray(Charsets.UTF_8))
+                        rawOut.write(next.toByteArray(Charsets.UTF_8))
                     }
-                    out.flush()
+                    rawOut.flush()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Canal de controle encerrado: ${e.message}")
@@ -161,11 +257,13 @@ class ControlChannelServer(
                         clientSocket = null
                     }
                 }
+                onSessionClosed(validToken)
                 try { sock.close() } catch (_: Exception) {}
                 try { readerThread.interrupt() } catch (_: Exception) {}
                 try { pingThread.interrupt() } catch (_: Exception) {}
             }
         } catch (_: Exception) {
+            sessionToken?.let { onSessionClosed(it) }
             try { sock.close() } catch (_: Exception) {}
         }
     }

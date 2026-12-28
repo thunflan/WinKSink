@@ -90,7 +90,10 @@ class MainActivity : ComponentActivity() {
                 StandbyScreen(
                     state = state,
                     onStartListening = { LumaSessionService.start(this) },
-                    onStopListening = { LumaSessionService.stop(this) }
+                    onStopListening = { LumaSessionService.stop(this) },
+                    onConnectPc = { pcId -> LumaSessionController.requestConnectToPc(pcId) },
+                    onRegeneratePin = { LumaSessionController.regeneratePin() },
+                    onClearTrusted = { LumaSessionController.clearTrustedClients() }
                 )
             }
         }

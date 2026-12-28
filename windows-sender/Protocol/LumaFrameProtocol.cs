@@ -23,6 +23,7 @@ public static class LumaFrameProtocol
     public const byte TypeVideoFrame = 0x03;
     public const byte TypeAudioPcm = 0x04;
     public const byte TypeHeartbeat = 0x05;
+    public const byte TypeAuth = 0x09;
 
     public const byte FlagKeyframe = 0x01;
     public const byte FlagHevc = 0x02;
@@ -109,6 +110,12 @@ public sealed class LumaFrameWriter
     public void WriteHeartbeat(long ptsUs)
     {
         WriteFrame(LumaFrameProtocol.TypeHeartbeat, 0, ReadOnlySpan<byte>.Empty, ptsUs);
+    }
+
+    public void WriteAuthToken(string sessionToken)
+    {
+        var payload = Encoding.UTF8.GetBytes(sessionToken);
+        WriteFrame(LumaFrameProtocol.TypeAuth, 0, payload, 0);
     }
 }
 

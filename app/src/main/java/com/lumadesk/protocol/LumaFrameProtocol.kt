@@ -24,6 +24,7 @@ object LumaFrameProtocol {
     const val TYPE_VIDEO_FRAME: Byte = 0x03
     const val TYPE_AUDIO_PCM: Byte = 0x04
     const val TYPE_HEARTBEAT: Byte = 0x05
+    const val TYPE_AUTH: Byte = 0x09
 
     const val FLAG_KEYFRAME: Int = 0x01
     const val FLAG_HEVC: Int = 0x02

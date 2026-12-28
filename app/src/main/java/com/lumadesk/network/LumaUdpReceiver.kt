@@ -26,8 +26,13 @@ class LumaUdpReceiver(
 
     @Volatile private var running = false
     @Volatile private var lastVerifyNotifyMs = 0L
+    @Volatile private var allowedRemoteIp: String? = null
     private var socket: DatagramSocket? = null
     private val reassembler = LumaUdpReassembler()
+
+    fun setAllowedRemoteIp(ip: String?) {
+        allowedRemoteIp = ip
+    }
 
     fun resetReassembler() {
         reassembler.reset()
@@ -70,6 +75,13 @@ class LumaUdpReceiver(
                     sock.receive(pkt)
                     val len = pkt.length
                     if (len <= 0) continue
+
+                    // Segurança: só aceita pacotes UDP do IP autenticado na sessão ativa
+                    val expectedIp = allowedRemoteIp
+                    val senderIp = pkt.address?.hostAddress
+                    if (expectedIp.isNullOrEmpty() || senderIp != expectedIp) {
+                        continue
+                    }
 
                     // Confirmação de entrega UDP (permite ao Windows ativar UDP+FEC só quando comprovadamente entrega!)
                     val now = System.currentTimeMillis()

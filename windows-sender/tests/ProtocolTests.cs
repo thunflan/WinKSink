@@ -191,6 +191,35 @@ public class ProtocolTests
         Assert.Equal(expectedShard3, recovered);
     }
 
+    [Fact]
+    public void LumaAuth_PairAndReconnect_SucceedsAndRejectsWrongPin()
+    {
+        var tabletId = "aabbccdd11223344";
+        var clientId = "9988776655443322";
+        var serverNonce = LumaDesk.Security.LumaAuth.GenerateRandomHex(16);
+        var clientNonce = LumaDesk.Security.LumaAuth.GenerateRandomHex(16);
+
+        var pinKeyOk = LumaDesk.Security.LumaAuth.DerivePinKey("482 915", tabletId, serverNonce);
+        var pinKeyServer = LumaDesk.Security.LumaAuth.DerivePinKey("482915", tabletId, serverNonce);
+        var pinKeyBad = LumaDesk.Security.LumaAuth.DerivePinKey("000000", tabletId, serverNonce);
+
+        var proofClient = LumaDesk.Security.LumaAuth.ComputePairProof(pinKeyOk, clientId, clientNonce);
+        var proofServer = LumaDesk.Security.LumaAuth.ComputePairProof(pinKeyServer, clientId, clientNonce);
+        var proofBad = LumaDesk.Security.LumaAuth.ComputePairProof(pinKeyBad, clientId, clientNonce);
+
+        Assert.True(LumaDesk.Security.LumaAuth.FixedTimeEqualsHex(proofClient, proofServer));
+        Assert.False(LumaDesk.Security.LumaAuth.FixedTimeEqualsHex(proofClient, proofBad));
+
+        var secretClient = LumaDesk.Security.LumaAuth.DeriveSharedSecretHex(pinKeyOk, clientId, tabletId, serverNonce, clientNonce);
+        var secretServer = LumaDesk.Security.LumaAuth.DeriveSharedSecretHex(pinKeyServer, clientId, tabletId, serverNonce, clientNonce);
+        Assert.Equal(secretClient, secretServer);
+
+        var nextNonce = LumaDesk.Security.LumaAuth.GenerateRandomHex(16);
+        var authClient = LumaDesk.Security.LumaAuth.ComputeAuthProof(secretClient, clientId, tabletId, nextNonce);
+        var authServer = LumaDesk.Security.LumaAuth.ComputeAuthProof(secretServer, clientId, tabletId, nextNonce);
+        Assert.True(LumaDesk.Security.LumaAuth.FixedTimeEqualsHex(authClient, authServer));
+    }
+
     private static byte[] ConcatWithStartCodes(params byte[][] nals)
     {
         using var ms = new MemoryStream();
