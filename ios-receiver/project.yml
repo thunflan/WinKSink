@@ -5,8 +5,8 @@ options:
     iOS: "16.0"
 settings:
   base:
-    MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.2.0"
+    CURRENT_PROJECT_VERSION: "3"
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MACCATALYST: NO
@@ -27,7 +27,7 @@ targets:
           UIColorName: ""
         UIStatusBarHidden: true
         UIViewControllerBasedStatusBarAppearance: false
-        NSLocalNetworkUsageDescription: "O LumaDesk usa a rede local para descobrir seu PC e receber a tela estendida com baixa latência."
+        NSLocalNetworkUsageDescription: "LumaDesk uses the local network to discover your PC and receive the extended display with low latency."
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
