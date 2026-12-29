@@ -84,6 +84,9 @@ fun StandbyScreen(
     }
 
     val screenCtx = androidx.compose.ui.platform.LocalContext.current
+    val lang by com.lumadesk.i18n.L10n.resolvedLang.collectAsState()
+    val selectedLangCode by com.lumadesk.i18n.L10n.selectedCode.collectAsState()
+    val langShort = com.lumadesk.i18n.L10n.options.firstOrNull { it.code == selectedLangCode }?.shortLabel ?: "AUTO"
     val updateScope = androidx.compose.runtime.rememberCoroutineScope()
     var availableUpdate by remember { mutableStateOf<com.lumadesk.update.AndroidUpdateInfo?>(null) }
     var updatingProgress by remember { mutableStateOf<Int?>(null) }
@@ -149,7 +152,7 @@ fun StandbyScreen(
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "v${com.lumadesk.update.AppUpdater.getCurrentVersion(screenCtx)} • Zero-ADM",
+                        text = "v${com.lumadesk.update.AppUpdater.getCurrentVersion(screenCtx)} • Zero-Admin",
                         color = ObsidianColors.TextMuted,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium
@@ -157,17 +160,33 @@ fun StandbyScreen(
                 }
                 Spacer(Modifier.width(8.dp))
                 StatusPill(
-                    text = if (state.isListening) "Pronto" else "Pausado",
+                    text = if (state.isListening) com.lumadesk.i18n.L10n.t("ready", lang) else com.lumadesk.i18n.L10n.t("paused", lang),
                     active = state.isListening
                 )
             }
 
-            Text(
-                text = clockText,
-                color = ObsidianColors.TextMuted,
-                fontSize = 14.sp,
-                fontFamily = FontFamily.Monospace
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    onClick = { com.lumadesk.i18n.L10n.cycleLanguage(screenCtx) },
+                    shape = RoundedCornerShape(999.dp),
+                    color = ObsidianColors.BgElevated,
+                    border = BorderStroke(1.dp, ObsidianColors.BorderSubtle)
+                ) {
+                    Text(
+                        text = "🌐 $langShort",
+                        color = ObsidianColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    text = clockText,
+                    color = ObsidianColors.TextMuted,
+                    fontSize = 14.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
         }
 
         // Card central minimalista (baixo consumo)
@@ -196,13 +215,13 @@ fun StandbyScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Nova versão v${upd.latestVersion} disponível",
+                            text = "${com.lumadesk.i18n.L10n.t("update_avail", lang)} (v${upd.latestVersion})",
                             color = ObsidianColors.Accent,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = updateError ?: "Versão atual: v${upd.currentVersion}",
+                            text = updateError ?: "v${upd.currentVersion} → v${upd.latestVersion}",
                             color = if (updateError != null) ObsidianColors.Danger else ObsidianColors.TextSecondary,
                             fontSize = 11.sp
                         )
@@ -219,7 +238,7 @@ fun StandbyScreen(
                                     }
                                     updatingProgress = null
                                     if (!ok) {
-                                        updateError = "Falha ao baixar APK. Tente novamente."
+                                        updateError = "Download failed. Try again."
                                     }
                                 }
                             }
@@ -233,7 +252,8 @@ fun StandbyScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = updatingProgress?.let { "Baixando $it%" } ?: "Atualizar",
+                            text = updatingProgress?.let { "${com.lumadesk.i18n.L10n.t("downloading", lang)} $it%" }
+                                ?: com.lumadesk.i18n.L10n.t("update_btn", lang),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -269,7 +289,7 @@ fun StandbyScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                     Text(
-                        text = if (state.isListening) "Aguardando LumaDesk no Windows" else "Receptor pausado",
+                        text = if (state.isListening) com.lumadesk.i18n.L10n.t("waiting_pc", lang) else com.lumadesk.i18n.L10n.t("receiver_paused", lang),
                         color = ObsidianColors.TextPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -281,8 +301,8 @@ fun StandbyScreen(
                             state.statusMessage.contains("Erro", ignoreCase = true) ||
                                 state.statusMessage.contains("ocupada", ignoreCase = true) -> state.statusMessage
                             state.pendingConnectPcId.isNotEmpty() -> state.statusMessage
-                            usbEndpoint != null -> "Cabo USB-C detectado • prioridade automática"
-                            else -> "Descoberta automática via USB-C ou Wi-Fi • Conexão protegida por PIN"
+                            usbEndpoint != null -> com.lumadesk.i18n.L10n.t("usb_priority", lang)
+                            else -> com.lumadesk.i18n.L10n.t("auto_disc_sub", lang)
                         },
                         color = when {
                             state.statusMessage.contains("Erro", ignoreCase = true) ||
@@ -308,7 +328,7 @@ fun StandbyScreen(
                     ) {
                         Column {
                             Text(
-                                text = "PIN DE PAREAMENTO (1ª CONEXÃO)",
+                                text = com.lumadesk.i18n.L10n.t("pin_header", lang),
                                 color = ObsidianColors.TextMuted,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -335,7 +355,7 @@ fun StandbyScreen(
                                 border = BorderStroke(1.dp, ObsidianColors.BorderSubtle),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                Text("Novo PIN", fontSize = 11.5.sp)
+                                Text(com.lumadesk.i18n.L10n.t("new_pin", lang), fontSize = 11.5.sp)
                             }
                             if (state.trustedCount > 0) {
                                 Button(
@@ -347,7 +367,7 @@ fun StandbyScreen(
                                     ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Esquecer (${state.trustedCount})", fontSize = 11.5.sp)
+                                    Text("${com.lumadesk.i18n.L10n.t("forget", lang)} (${state.trustedCount})", fontSize = 11.5.sp)
                                 }
                             }
                         }
@@ -361,7 +381,7 @@ fun StandbyScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "COMPUTADORES NA REDE",
+                                text = com.lumadesk.i18n.L10n.t("pcs_on_net", lang),
                                 color = ObsidianColors.TextMuted,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -371,6 +391,7 @@ fun StandbyScreen(
                                 DiscoveredPcRow(
                                     pc = pc,
                                     connecting = state.pendingConnectPcId == pc.pcId,
+                                    lang = lang,
                                     onConnect = { onConnectPc(pc.pcId) }
                                 )
                             }
@@ -390,7 +411,7 @@ fun StandbyScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Nenhuma rede ativa detectada",
+                                text = com.lumadesk.i18n.L10n.t("no_network", lang),
                                 color = ObsidianColors.TextMuted,
                                 fontSize = 13.sp
                             )
@@ -429,7 +450,7 @@ fun StandbyScreen(
                             ) {
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Ativar receptor", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(com.lumadesk.i18n.L10n.t("start_receiver", lang), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             }
                         } else {
                             Button(
@@ -444,7 +465,7 @@ fun StandbyScreen(
                             ) {
                                 Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Pausar", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(com.lumadesk.i18n.L10n.t("pause", lang), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
                         }
 
@@ -458,7 +479,11 @@ fun StandbyScreen(
                             border = BorderStroke(1.dp, ObsidianColors.BorderSubtle),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                         ) {
-                            Text(if (showDiag) "Ocultar log" else "Diagnóstico", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (showDiag) com.lumadesk.i18n.L10n.t("hide_log", lang) else com.lumadesk.i18n.L10n.t("diag", lang),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
 
@@ -474,7 +499,7 @@ fun StandbyScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = if (diagLines.isEmpty()) "Sem eventos registrados ainda." else diagLines.takeLast(8).joinToString("\n"),
+                                text = if (diagLines.isEmpty()) "—" else diagLines.takeLast(8).joinToString("\n"),
                                 color = ObsidianColors.TextSecondary,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace
@@ -484,7 +509,7 @@ fun StandbyScreen(
                                     try {
                                         val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                         cm.setPrimaryClip(android.content.ClipData.newPlainText("LumaDesk Diag", com.lumadesk.stats.DiagLog.exportReport()))
-                                        android.widget.Toast.makeText(ctx, "Log copiado!", android.widget.Toast.LENGTH_SHORT).show()
+                                        android.widget.Toast.makeText(ctx, "OK", android.widget.Toast.LENGTH_SHORT).show()
                                     } catch (_: Exception) {}
                                 },
                                 shape = RoundedCornerShape(8.dp),
@@ -494,7 +519,7 @@ fun StandbyScreen(
                                 ),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) {
-                                Text("Copiar log", fontSize = 11.sp)
+                                Text(com.lumadesk.i18n.L10n.t("copy_log", lang), fontSize = 11.sp)
                             }
                         }
                     }
@@ -505,7 +530,7 @@ fun StandbyScreen(
 
         // Dica única discreta no rodapé
         Text(
-            text = "Cabo USB-C sem ADB: ative Ancoragem USB nas configurações do tablet • HEVC: ${if (state.hevcSupported) "disponível" else "H.264"}",
+            text = "USB-C / Wi-Fi • Port ${LumaFrameProtocol.DEFAULT_MEDIA_PORT} • HEVC: ${if (state.hevcSupported) "ON" else "H.264"}",
             color = ObsidianColors.TextMuted,
             fontSize = 12.sp,
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -578,7 +603,7 @@ private fun EndpointRow(endpoint: NetworkEndpoint, highlighted: Boolean) {
                 fontFamily = FontFamily.Monospace
             )
             Text(
-                text = "Porta ${LumaFrameProtocol.DEFAULT_MEDIA_PORT}",
+                text = ":${LumaFrameProtocol.DEFAULT_MEDIA_PORT}",
                 color = ObsidianColors.TextMuted,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
@@ -591,6 +616,7 @@ private fun EndpointRow(endpoint: NetworkEndpoint, highlighted: Boolean) {
 private fun DiscoveredPcRow(
     pc: DiscoveredPc,
     connecting: Boolean,
+    lang: String,
     onConnect: () -> Unit
 ) {
     Row(
@@ -623,7 +649,7 @@ private fun DiscoveredPcRow(
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = if (pc.isTrusted) "Pareado" else "Novo",
+                        text = if (pc.isTrusted) com.lumadesk.i18n.L10n.t("paired", lang) else com.lumadesk.i18n.L10n.t("new_dev", lang),
                         color = if (pc.isTrusted) ObsidianColors.Success else ObsidianColors.TextMuted,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium
@@ -649,7 +675,7 @@ private fun DiscoveredPcRow(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
         ) {
             Text(
-                text = if (connecting) "Conectando..." else "Conectar",
+                text = if (connecting) com.lumadesk.i18n.L10n.t("connecting", lang) else com.lumadesk.i18n.L10n.t("connect", lang),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )

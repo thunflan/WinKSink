@@ -25,14 +25,14 @@ public sealed class PinDialog : Window
         var stack = new StackPanel { Margin = new Thickness(20), Spacing = 10 };
         stack.Children.Add(new TextBlock
         {
-            Text = "Parear com o tablet",
+            Text = LumaDesk.Localization.L10n.T("pin_title"),
             FontSize = 16,
             FontWeight = FontWeight.SemiBold,
             Foreground = Brushes.White
         });
         stack.Children.Add(new TextBlock
         {
-            Text = $"Digite o PIN de 6 dígitos exibido em {deviceName}:",
+            Text = LumaDesk.Localization.L10n.T("pin_prompt", deviceName),
             FontSize = 12.5,
             Foreground = new SolidColorBrush(Color.Parse("#94A3B8")),
             TextWrapping = TextWrapping.Wrap
@@ -61,18 +61,18 @@ public sealed class PinDialog : Window
 
         _rememberCheck = new CheckBox
         {
-            Content = "Lembrar este dispositivo (não pedir PIN novamente)",
+            Content = LumaDesk.Localization.L10n.T("pin_remember"),
             IsChecked = true,
             Foreground = new SolidColorBrush(Color.Parse("#CBD5E1"))
         };
         stack.Children.Add(_rememberCheck);
 
         var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
-        var cancelBtn = new Button { Content = "Cancelar", Padding = new Thickness(14, 7) };
+        var cancelBtn = new Button { Content = LumaDesk.Localization.L10n.T("cancel"), Padding = new Thickness(14, 7) };
         cancelBtn.Click += (_, _) => Close();
         var okBtn = new Button
         {
-            Content = "Conectar",
+            Content = LumaDesk.Localization.L10n.T("connect"),
             Padding = new Thickness(16, 7),
             Background = new SolidColorBrush(Color.Parse("#22D3EE")),
             Foreground = new SolidColorBrush(Color.Parse("#0B0F17")),

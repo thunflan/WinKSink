@@ -40,14 +40,14 @@ public sealed class PinPromptDialog : Window
         var body = new StackPanel { Margin = new Thickness(20, 18, 20, 18) };
         body.Children.Add(new TextBlock
         {
-            Text = "Parear com o tablet",
+            Text = LumaDesk.Localization.L10n.T("pin_title"),
             FontSize = 16,
             FontWeight = FontWeights.SemiBold,
             Foreground = ObsidianTheme.TextPrimary
         });
         body.Children.Add(new TextBlock
         {
-            Text = $"Digite o PIN de 6 dígitos exibido em {deviceName}:",
+            Text = LumaDesk.Localization.L10n.T("pin_prompt", deviceName),
             FontSize = 12.5,
             Foreground = ObsidianTheme.TextSecondary,
             TextWrapping = TextWrapping.Wrap,
@@ -80,7 +80,7 @@ public sealed class PinPromptDialog : Window
         };
         body.Children.Add(_pinBox);
 
-        _rememberCheck = ObsidianTheme.CreateDarkCheckBox("Lembrar este dispositivo (não pedir PIN novamente)", true);
+        _rememberCheck = ObsidianTheme.CreateDarkCheckBox(LumaDesk.Localization.L10n.T("pin_remember"), true);
         _rememberCheck.Margin = new Thickness(0, 12, 0, 16);
         body.Children.Add(_rememberCheck);
 
@@ -90,7 +90,7 @@ public sealed class PinPromptDialog : Window
         btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var cancelBtn = ObsidianTheme.CreateRoundedButton(
-            "Cancelar",
+            LumaDesk.Localization.L10n.T("cancel"),
             ObsidianTheme.BgElevated,
             ObsidianTheme.TextSecondary,
             cornerRadius: 10,
@@ -102,7 +102,7 @@ public sealed class PinPromptDialog : Window
         btnRow.Children.Add(cancelBtn);
 
         var okBtn = ObsidianTheme.CreateRoundedButton(
-            "Conectar",
+            LumaDesk.Localization.L10n.T("connect"),
             ObsidianTheme.AccentHeroGradient,
             ObsidianTheme.BgCanvas,
             cornerRadius: 10,

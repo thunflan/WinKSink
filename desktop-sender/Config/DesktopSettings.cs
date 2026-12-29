@@ -24,6 +24,7 @@ public sealed class DesktopSettings
     public int TransportMode { get; set; } = 0; // 0=Auto, 1=UDP+FEC, 2=TCP
     public string Codec { get; set; } = "h264";
     public bool InputEnabled { get; set; } = true;
+    public string Language { get; set; } = "auto";
     public string ClientId { get; set; } = "";
     public Dictionary<string, string> TrustedTablets { get; set; } = new();
 

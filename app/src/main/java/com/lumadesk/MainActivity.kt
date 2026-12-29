@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableImmersiveMode()
+        com.lumadesk.i18n.L10n.init(this)
         LumaSessionController.init(this)
         LumaSessionService.start(this)
 

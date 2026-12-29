@@ -1,8 +1,8 @@
 # LumaDesk
 
-**Transforme seu tablet Android, iPhone ou iPad em um 2º monitor estendido de ultra-baixa latência para Windows, macOS ou Linux — 100% Zero-ADM.**
+**English** | [Português (BR)](README.pt-BR.md)
 
-> *Turn your Android tablet, iPhone, or iPad into an ultra-low-latency extended second monitor for Windows, macOS, or Linux — 100% Zero-Admin (no UAC, no drivers, no firewall prompts).*
+**Turn your Android tablet, iPhone, or iPad into an ultra-low-latency extended second display for Windows, macOS, or Linux — 100% Zero-Admin.**
 
 [![Windows Build](https://github.com/thunflan/lumadesk/actions/workflows/windows-sender-build.yml/badge.svg)](https://github.com/thunflan/lumadesk/actions/workflows/windows-sender-build.yml)
 [![Linux & macOS Build](https://github.com/thunflan/lumadesk/actions/workflows/desktop-sender-build.yml/badge.svg)](https://github.com/thunflan/lumadesk/actions/workflows/desktop-sender-build.yml)
@@ -12,63 +12,64 @@
 
 ---
 
-## Plataformas Suportadas
+## Supported Platforms
 
-| Plataforma | Papel | Tecnologia |
+| Platform | Role | Engine & Capabilities |
 | --- | --- | --- |
-| **Windows 10/11 (x64)** | Emissor (PC) | Portátil Zero-ADM • DXGI GPU Zero-Copy + Media Foundation (QSV/NVENC/AMF) • WASAPI Audio • Windows Ink & Multi-Touch |
-| **macOS (Apple Silicon & Intel)** | Emissor (PC) | Avalonia UI • VideoToolbox Hardware H.264/HEVC • CoreGraphics Input |
-| **Linux (x64)** | Emissor (PC) | Avalonia UI • NVENC / QSV / x264 • X11/XTest Input |
-| **Android (Tablets & Celulares)** | Receptor | Jetpack Compose • MediaCodec Low-Latency (H.264/HEVC) • Stylus & Multi-Touch • Auto-Update APK |
-| **iPhone & iPad (iOS/iPadOS 16+)** | Receptor | SwiftUI • VideoToolbox Hardware H.264/HEVC • Multi-Touch & Apple Pencil |
+| **Windows 10/11 (x64)** | Sender (PC) | Portable Zero-Admin (`asInvoker`) • DXGI GPU Zero-Copy + Media Foundation (QSV / NVENC / AMF) • WASAPI Audio • Windows Ink & Multi-Touch |
+| **macOS (Apple Silicon & Intel)** | Sender (PC) | Avalonia UI • VideoToolbox Hardware H.264 / HEVC • CoreGraphics Input |
+| **Linux (x64)** | Sender (PC) | Avalonia UI • NVENC / QSV / x264 • X11 / XTest Input |
+| **Android (Tablets & Phones)** | Receiver | Jetpack Compose • Low-Latency MediaCodec (H.264 / HEVC) • Stylus & Multi-Touch • In-App APK Auto-Update |
+| **iPhone & iPad (iOS/iPadOS 16+)** | Receiver | SwiftUI • VideoToolbox Hardware H.264 / HEVC • Multi-Touch & Apple Pencil |
 
 ---
 
-## Por que o LumaDesk?
+## Why LumaDesk?
 
-A maioria das soluções de 2º monitor exige privilégios de Administrador no Windows para instalar drivers virtuais (`IddCx`), serviços do sistema ou regras de firewall — o que impede o uso em notebooks corporativos.
+Most second-monitor apps require **Administrator privileges** on Windows to install virtual display drivers (`IddCx`), background services, or inbound firewall rules — which makes them unusable on locked-down corporate laptops.
 
-O **LumaDesk** inverte a arquitetura: o **tablet/iPad/iPhone atua como servidor** e o **PC apenas inicia conexões de saída** (`asInvoker`), rodando como um executável portátil **100% Zero-ADM**, protegido por **pareamento via PIN de 6 dígitos (HMAC-SHA256)** salvo após a primeira conexão e com **auto-atualização** integrada via GitHub Releases.
-
----
-
-## Principais Recursos
-
-- **100% Zero-ADM no Windows:** executável portátil `LumaDesk.exe` (`asInvoker` + `PerMonitorV2` DPI aware), sem instalador, sem driver, sem alerta de firewall e com opção de iniciar junto com o Windows (`HKCU\...\Run`).
-- **Segurança & Pareamento por PIN (HMAC-SHA256):** PIN de 6 dígitos na primeira conexão (nunca trafega em texto puro), segredo salvo para conexões seguintes sem pedir PIN, token de sessão obrigatório no canal de mídia e filtro de IP autenticado no UDP.
-- **Conexão Bidirecional (PC ↔ Tablet):** o PC encontra os tablets/iPads na rede (UDP + fallback TCP `WHOIS`) e o tablet também lista os PCs na rede com botão **Conectar** direto.
-- **Motor Nativo GPU Zero-Copy (`DXGI-HW` / `VideoToolbox`):** captura orientada a eventos na GPU em **HEVC (H.265)** ou **H.264**, 60/90/120 FPS, cursor nativo e fallback automático.
-- **Entrada Nativa Completa (`:47999`):** Multi-Touch, Trackpad, Caneta Stylus (Windows Ink / Apple Pencil com pressão e inclinação), teclado físico ABNT2 e abertura automática/manual do teclado virtual do Windows ao tocar.
-- **Auto-Update Integrado:** verifica novas releases no GitHub e atualiza automaticamente no Windows (Zero-ADM), Linux, macOS e Android.
-- **Visual *Dark Obsidian* Minimalista:** interface limpa, responsiva com rolagem automática e tela sempre acesa no Android/iOS enquanto conectado.
+**LumaDesk** inverts the architecture: your **tablet / iPad / iPhone acts as the server**, while your **PC only opens outbound connections** (`asInvoker`). It runs as a portable **100% Zero-Admin** executable, secured by **6-digit PIN pairing (HMAC-SHA256)** remembered after the first connection, with built-in **GitHub Releases auto-update**.
 
 ---
 
-## Como Baixar e Usar
+## Key Features
+
+- **100% Zero-Admin on Windows:** portable `LumaDesk.exe` (`asInvoker` + `PerMonitorV2` DPI aware), no installer, no kernel drivers, no firewall prompts, plus optional Zero-Admin Start with Windows (`HKCU\...\Run`).
+- **Secure PIN Pairing (HMAC-SHA256):** 6-digit PIN on first connection (never sent in plaintext), saved trusted secret so subsequent connections connect automatically without re-entering a PIN, per-session media token, and authenticated UDP peer filtering.
+- **Bidirectional Auto-Discovery (PC ↔ Tablet):** the PC discovers tablets/iPads on Wi-Fi or USB-C (UDP + TCP `WHOIS` fallback), and the tablet lists PCs on the network with a direct **Connect** button.
+- **GPU Zero-Copy Video Engine (`DXGI-HW` / `VideoToolbox`):** event-driven GPU capture in **HEVC (H.265)** or **H.264**, up to 60/90/120 FPS, native cursor compositing, and automatic fallback.
+- **Full Native Input (`:47999`):** Multi-Touch, Trackpad, Stylus (Windows Ink / Apple Pencil with pressure & tilt), hardware keyboard, and automatic/manual Windows Touch Keyboard trigger on tap.
+- **Built-In Auto-Updater:** checks GitHub Releases automatically and performs in-place updates on Windows (Zero-Admin), Linux, macOS, and Android.
+- **Multi-Language UI:** auto-detects system language (defaults to English) with instant switching between **English**, **Português**, **Español**, **Français**, **Deutsch**, **中文**, and **日本語**.
+- **Minimalist *Dark Obsidian* UI:** clean, responsive layout with auto-scroll and keep-screen-awake on Android/iOS while connected.
+
+---
+
+## Download & Quick Start
 
 ### 1. Download (GitHub Releases)
-Baixe a versão mais recente na página [**Releases**](https://github.com/thunflan/lumadesk/releases/latest):
-- **Windows:** `LumaDesk-portable-win64.zip` (ou `LumaDesk.exe`)
-- **macOS:** `LumaDesk-macos-arm64.tar.gz` (Apple Silicon) ou `LumaDesk-macos-x64.tar.gz` (Intel)
+Get the latest build from [**Releases**](https://github.com/thunflan/lumadesk/releases/latest):
+- **Windows:** `LumaDesk-portable-win64.zip` (or `LumaDesk.exe`)
+- **macOS:** `LumaDesk-macos-arm64.tar.gz` (Apple Silicon) or `LumaDesk-macos-x64.tar.gz` (Intel)
 - **Linux:** `LumaDesk-linux-x64.tar.gz`
 - **Android:** `LumaDesk-android.apk`
-- **iPhone / iPad:** `LumaDesk-iOS-unsigned.ipa` (instale via AltStore, SideStore, Sideloadly ou assine no Xcode)
+- **iPhone / iPad:** `LumaDesk-iOS-unsigned.ipa` (install via AltStore, SideStore, Sideloadly, or sign in Xcode)
 
-### 2. Conexão via Cabo USB-C (Recomendado — menor latência, sem ADB)
-1. Conecte o tablet ao computador com um cabo **USB-C**.
-2. No tablet, ative **Configurações → Rede → Ancoragem USB (USB Tethering)**.
-3. Abra o **LumaDesk** no tablet e execute o **`LumaDesk.exe`** no Windows.
-4. O tablet aparecerá automaticamente com o selo **`USB-C`** — clique em **Conectar agora**.
+### 2. Connect via USB-C Cable (Recommended — lowest latency, no ADB required)
+1. Plug your tablet into your computer with a **USB-C** cable.
+2. On your tablet, enable **Settings → Network → USB Tethering**.
+3. Open **LumaDesk** on your tablet and run **`LumaDesk.exe`** (or macOS/Linux app) on your PC.
+4. Your tablet appears automatically with the **`USB-C`** badge — click **Connect now** and enter the 6-digit PIN on the first connection.
 
-*(Também funciona automaticamente na mesma rede **Wi-Fi** ou via **IP manual**.)*
+*(Also works automatically over the same **Wi-Fi** network or by entering the **manual IP**.)*
 
-### 3. Dica para 2º Monitor Real sem ADM (Notebooks Corporativos)
-Como drivers de monitor virtual exigem Administrador, conecte um **plug HDMI Dummy** (ou adaptador USB-C → HDMI Dummy) no notebook. O Windows reconhece um segundo monitor físico nativo sem instalar nada.
-- **Dica de Áudio:** selecione a saída de áudio do plug HDMI Dummy em `⚙ → Saída de áudio` no LumaDesk para ouvir o som apenas no tablet.
+### 3. Pro Tip: Real 2nd Monitor Without Admin Rights (Corporate Laptops)
+Since virtual display drivers require Admin privileges on Windows, plug a tiny **HDMI Dummy Plug** (or USB-C → HDMI Dummy adapter) into your laptop. Windows immediately detects a real second monitor with zero drivers.
+- **Audio Tip:** select the HDMI Dummy audio device under `⚙ → Audio Output` in LumaDesk to route sound exclusively to your tablet.
 
 ---
 
-## Compilando a partir do Código-Fonte
+## Building from Source
 
 ### Windows Sender (.NET 8 / WPF)
 ```bash
@@ -76,40 +77,51 @@ dotnet test windows-sender/tests/LumaDesk.Tests.csproj -c Release
 dotnet publish windows-sender/LumaDesk.csproj -c Release -r win-x64 --self-contained true -o publish/
 ```
 
+### Linux & macOS Sender (.NET 8 / Avalonia UI)
+```bash
+dotnet build desktop-sender/LumaDesk.Desktop.csproj -c Release
+```
+
 ### Android Receiver (Kotlin / Jetpack Compose)
 ```bash
-./gradlew assembleDebug
+gradle testDebugUnitTest assembleDebug
+```
+
+### iPhone & iPad Receiver (SwiftUI / VideoToolbox)
+```bash
+cd ios-receiver && xcodegen generate && open LumaDesk.xcodeproj
 ```
 
 ---
 
-## Arquitetura de Portas
+## Network Ports
 
-| Porta | Protocolo | Função |
+| Port | Protocol | Purpose |
 | --- | --- | --- |
-| `47989` | TCP | Canal de mídia (`LumaFrame v1`: configuração, SPS/PPS/VPS, Keyframes IDR, fallback de vídeo e áudio PCM) |
-| `47997` | UDP | Auto-descoberta LAN/USB-C |
-| `47998` | UDP | Vídeo P-frames com correção de erros **XOR FEC** |
-| `47999` | TCP | Controle bidirecional, sincronização de ajustes ao vivo, toque, caneta e teclado |
+| `47989` | TCP | Media channel (`LumaFrame v1`: session auth, config, SPS/PPS/VPS, IDR keyframes, TCP video fallback, and PCM audio) |
+| `47997` | UDP | Bidirectional LAN / USB-C auto-discovery |
+| `47998` | UDP | P-frame video packets with **XOR FEC** error recovery |
+| `47999` | TCP | Bidirectional control, HMAC-SHA256 PIN pairing, live settings sync, touch, stylus, and keyboard |
 
 ---
 
-## Créditos, Referências e Licenças
+## Credits, References & Licenses
 
-O **LumaDesk** é licenciado sob a [**Licença MIT**](LICENSE).
+**LumaDesk** is licensed under the [**MIT License**](LICENSE).
 
-Este projeto só atingiu este nível de estabilidade e baixa latência graças ao conhecimento aberto da comunidade e às excelentes bibliotecas open-source utilizadas. Confira os créditos completos e licenças em [**`THIRD_PARTY_NOTICES.md`**](THIRD_PARTY_NOTICES.md):
+This project builds upon open community knowledge and outstanding open-source libraries. See full attributions and licenses in [**`THIRD_PARTY_NOTICES.md`**](THIRD_PARTY_NOTICES.md):
 
-- **[Sunshine](https://github.com/LizardByte/Sunshine)** *(GPL-3.0)* — Referência arquitetural para captura DXGI Desktop Duplication orientada a eventos, pipeline GPU zero-copy NV12 com Media Foundation e padronização de portas.
-- **[Moonlight Android](https://github.com/moonlight-stream/moonlight-android)** *(GPL-3.0)* — Referência arquitetural para seleção de decoders de baixa latência (`MediaCodec`/Codec2), frame pacing com `Choreographer` e vídeo UDP + FEC.
-- **[spacedesk](https://www.spacedesk.net/)** — Referência de experiência de monitor estendido, fallback resiliente TCP e tolerância de reconexão em oscilações de rede.
-- **[Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows)** *(MIT)* — Bindings .NET para Direct3D 11, DXGI e Media Foundation.
-- **[NAudio](https://github.com/naudio/NAudio)** *(MIT)* — Captura de áudio Windows WASAPI Loopback.
-- **[FFmpeg](https://ffmpeg.org/)** *(LGPL/GPL)* — Motor opcional de fallback para captura/codificação.
-- **[Jetpack Compose / AndroidX](https://developer.android.com/jetpack/compose)** *(Apache-2.0)* e **[Kotlin Coroutines](https://github.com/JetBrains/kotlin)** *(Apache-2.0)* — Base do aplicativo Android.
+- **[Sunshine](https://github.com/LizardByte/Sunshine)** *(GPL-3.0)* — Architectural reference for event-driven DXGI Desktop Duplication, GPU zero-copy NV12 encoding with Media Foundation, and port conventions.
+- **[Moonlight Android](https://github.com/moonlight-stream/moonlight-android)** *(GPL-3.0)* — Architectural reference for low-latency hardware `MediaCodec`/Codec2 selection, `Choreographer` frame pacing, and UDP + FEC streaming.
+- **[spacedesk](https://www.spacedesk.net/)** — UX reference for extended displays, resilient TCP fallback, and connection-loss tolerance.
+- **[Vortice.Windows](https://github.com/amerkoleci/Vortice.Windows)** *(MIT)* — .NET bindings for Direct3D 11, DXGI, and Media Foundation.
+- **[Avalonia UI](https://github.com/AvaloniaUI/Avalonia)** *(MIT)* — Cross-platform UI framework for Linux and macOS.
+- **[NAudio](https://github.com/naudio/NAudio)** *(MIT)* — Windows WASAPI Loopback audio capture.
+- **[FFmpeg](https://ffmpeg.org/)** *(LGPL/GPL)* — Optional fallback capture/encoding backend.
+- **[Jetpack Compose / AndroidX](https://developer.android.com/jetpack/compose)** *(Apache-2.0)* & **[Kotlin Coroutines](https://github.com/JetBrains/kotlin)** *(Apache-2.0)* — Android receiver foundation.
 
 ---
 
-## Contribuindo
+## Contributing
 
-Issues, sugestões e Pull Requests são muito bem-vindos! Se o LumaDesk ajudou você a transformar seu tablet em um 2º monitor sem precisar de permissão de administrador, considere deixar uma estrela no repositório.
+Issues, ideas, and Pull Requests are welcome! If LumaDesk helped you turn your tablet or iPad into a second monitor without Administrator privileges, consider giving the repository a ⭐.

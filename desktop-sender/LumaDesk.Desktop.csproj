@@ -33,6 +33,7 @@
     <Compile Include="../windows-sender/Protocol/AnnexBSplitter.cs" Link="Shared/AnnexBSplitter.cs" />
     <Compile Include="../windows-sender/Protocol/LumaUdpFec.cs" Link="Shared/LumaUdpFec.cs" />
     <Compile Include="../windows-sender/Security/LumaAuth.cs" Link="Shared/LumaAuth.cs" />
+    <Compile Include="../windows-sender/Localization/L10n.cs" Link="Shared/L10n.cs" />
     <Compile Include="../windows-sender/Network/TabletDiscoveryService.cs" Link="Shared/TabletDiscoveryService.cs" />
   </ItemGroup>
 </Project>

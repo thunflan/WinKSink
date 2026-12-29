@@ -32,12 +32,17 @@ struct ContentView: View {
 
 private struct StandbyView: View {
     @ObservedObject var session: LumaReceiverSession
+    @ObservedObject private var l10n = L10n.shared
     @Environment(\.openURL) private var openURL
 
     private var formattedPin: String {
         let p = session.pairingPin
         guard p.count == 6 else { return p.isEmpty ? "------" : p }
         return "\(p.prefix(3)) \(p.suffix(3))"
+    }
+
+    private var langShort: String {
+        L10n.options.first(where: { $0.code == l10n.selectedCode })?.shortLabel ?? "AUTO"
     }
 
     var body: some View {
@@ -64,7 +69,7 @@ private struct StandbyView: View {
                             Text("LumaDesk")
                                 .font(.title3.weight(.semibold))
                                 .foregroundColor(Obsidian.textPrimary)
-                            Text("iOS • Zero-ADM")
+                            Text("iOS • Zero-Admin")
                                 .font(.caption2.weight(.medium))
                                 .foregroundColor(Obsidian.textSecondary)
                                 .padding(.horizontal, 8)
@@ -73,33 +78,43 @@ private struct StandbyView: View {
                                 .clipShape(Capsule())
                         }
                         Spacer()
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(session.isListening ? Obsidian.success : Color.orange)
-                                .frame(width: 8, height: 8)
-                            Text(session.isListening ? "Pronto" : "Pausado")
+                        HStack(spacing: 8) {
+                            Button("🌐 \(langShort)") { l10n.cycle() }
                                 .font(.caption.weight(.medium))
-                                .foregroundColor(Obsidian.textPrimary)
+                                .foregroundColor(Obsidian.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Obsidian.bgElevated)
+                                .clipShape(Capsule())
+
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(session.isListening ? Obsidian.success : Color.orange)
+                                    .frame(width: 8, height: 8)
+                                Text(session.isListening ? l10n.t("ready") : l10n.t("paused"))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(Obsidian.textPrimary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Obsidian.bgSurface)
+                            .clipShape(Capsule())
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Obsidian.bgSurface)
-                        .clipShape(Capsule())
                     }
 
                     // Banner de atualização disponível
                     if let upd = session.availableUpdate {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Nova versão v\(upd.latestVersion) disponível")
+                                Text("\(l10n.t("update_avail")) (v\(upd.latestVersion))")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundColor(Obsidian.accent)
-                                Text("Versão atual: v\(upd.currentVersion)")
+                                Text("v\(upd.currentVersion) → v\(upd.latestVersion)")
                                     .font(.caption)
                                     .foregroundColor(Obsidian.textSecondary)
                             }
                             Spacer()
-                            Button("Baixar") { openURL(upd.releaseUrl) }
+                            Button(l10n.t("download")) { openURL(upd.releaseUrl) }
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 7)
@@ -116,7 +131,7 @@ private struct StandbyView: View {
                     // Card principal
                     VStack(spacing: 16) {
                         VStack(spacing: 4) {
-                            Text(session.isListening ? "Aguardando LumaDesk no PC" : "Receptor pausado")
+                            Text(session.isListening ? l10n.t("waiting_pc") : l10n.t("receiver_paused"))
                                 .font(.title3.weight(.semibold))
                                 .foregroundColor(Obsidian.textPrimary)
                             Text(session.statusMessage)
@@ -127,7 +142,7 @@ private struct StandbyView: View {
                         // Bloco de PIN
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("PIN DE PAREAMENTO (1ª CONEXÃO)")
+                                Text(l10n.t("pin_header"))
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundColor(Obsidian.textSecondary)
                                 Text(formattedPin)
@@ -136,7 +151,7 @@ private struct StandbyView: View {
                             }
                             Spacer()
                             HStack(spacing: 8) {
-                                Button("Novo PIN") { session.regeneratePin() }
+                                Button(l10n.t("new_pin")) { session.regeneratePin() }
                                     .font(.caption.weight(.medium))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
@@ -144,7 +159,7 @@ private struct StandbyView: View {
                                     .foregroundColor(Obsidian.textSecondary)
                                     .clipShape(RoundedRectangle(cornerRadius: 10))
                                 if session.trustedCount > 0 {
-                                    Button("Esquecer (\(session.trustedCount))") { session.clearTrustedPcs() }
+                                    Button("\(l10n.t("forget")) (\(session.trustedCount))") { session.clearTrustedPcs() }
                                         .font(.caption.weight(.medium))
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 7)
@@ -162,7 +177,7 @@ private struct StandbyView: View {
                         // PCs descobertos na rede
                         if !session.discoveredPcs.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("COMPUTADORES NA REDE")
+                                Text(l10n.t("pcs_on_net"))
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundColor(Obsidian.textSecondary)
                                 ForEach(session.discoveredPcs) { pc in
@@ -172,7 +187,7 @@ private struct StandbyView: View {
                                                 Text(pc.pcName)
                                                     .font(.subheadline.weight(.semibold))
                                                     .foregroundColor(Obsidian.textPrimary)
-                                                Text(pc.isTrusted ? "Pareado" : "Novo")
+                                                Text(pc.isTrusted ? l10n.t("paired") : l10n.t("new_dev"))
                                                     .font(.caption2.weight(.medium))
                                                     .foregroundColor(pc.isTrusted ? Obsidian.success : Obsidian.textSecondary)
                                                     .padding(.horizontal, 7)
@@ -185,7 +200,7 @@ private struct StandbyView: View {
                                                 .foregroundColor(Obsidian.textSecondary)
                                         }
                                         Spacer()
-                                        Button(session.pendingConnectPcId == pc.pcId ? "Conectando..." : "Conectar") {
+                                        Button(session.pendingConnectPcId == pc.pcId ? l10n.t("connecting") : l10n.t("connect")) {
                                             session.requestConnect(pcId: pc.pcId)
                                         }
                                         .disabled(session.pendingConnectPcId == pc.pcId)
@@ -205,11 +220,11 @@ private struct StandbyView: View {
 
                         // Endereços IP do dispositivo
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("ENDEREÇO DESTE DISPOSITIVO")
+                            Text(l10n.t("device_addr"))
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(Obsidian.textSecondary)
                             if session.localIps.isEmpty {
-                                Text("Conecte-se ao Wi-Fi local")
+                                Text(l10n.t("connect_wifi"))
                                     .font(.caption)
                                     .foregroundColor(Obsidian.textSecondary)
                             } else {
@@ -221,7 +236,7 @@ private struct StandbyView: View {
                                             .font(.subheadline.weight(.semibold).monospaced())
                                             .foregroundColor(Obsidian.textPrimary)
                                         Spacer()
-                                        Text("Porta 47989")
+                                        Text(":47989")
                                             .font(.caption2.monospaced())
                                             .foregroundColor(Obsidian.textSecondary)
                                     }
@@ -233,7 +248,7 @@ private struct StandbyView: View {
                         }
 
                         // Pausar / Ativar
-                        Button(session.isListening ? "Pausar receptor" : "Ativar receptor") {
+                        Button(session.isListening ? l10n.t("pause_btn") : l10n.t("start_btn")) {
                             if session.isListening { session.stop() } else { session.start() }
                         }
                         .font(.subheadline.weight(.semibold))
@@ -257,6 +272,7 @@ private struct StandbyView: View {
 
 private struct ProjectionView: View {
     @ObservedObject var session: LumaReceiverSession
+    @ObservedObject private var l10n = L10n.shared
     @Binding var showHud: Bool
 
     var body: some View {
@@ -297,7 +313,7 @@ private struct ProjectionView: View {
                     Button {
                         session.fillScreen.toggle()
                     } label: {
-                        Label(session.fillScreen ? "Preencher tela" : "Proporção original", systemImage: "aspectratio")
+                        Label(session.fillScreen ? l10n.t("fill") : l10n.t("fit"), systemImage: "aspectratio")
                             .frame(maxWidth: .infinity)
                             .padding(10)
                             .background(Obsidian.bgElevated)
@@ -309,7 +325,7 @@ private struct ProjectionView: View {
                         session.sendToggleWindowsKeyboard()
                         withAnimation { showHud = false }
                     } label: {
-                        Label("Teclado virtual do PC", systemImage: "keyboard")
+                        Label(l10n.t("pc_kb"), systemImage: "keyboard")
                             .frame(maxWidth: .infinity)
                             .padding(10)
                             .background(Obsidian.bgElevated)
@@ -323,7 +339,7 @@ private struct ProjectionView: View {
                         showHud = false
                         session.disconnectActive()
                     } label: {
-                        Label("Desconectar", systemImage: "power")
+                        Label(l10n.t("disconnect"), systemImage: "power")
                             .frame(maxWidth: .infinity)
                             .padding(11)
                             .background(Obsidian.danger.opacity(0.2))

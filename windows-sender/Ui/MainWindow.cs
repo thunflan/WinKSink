@@ -9,6 +9,7 @@ using System.Windows.Shell;
 using LumaDesk.Audio;
 using LumaDesk.Config;
 using LumaDesk.Display;
+using LumaDesk.Localization;
 using LumaDesk.Network;
 using LumaDesk.Streaming;
 
@@ -64,6 +65,7 @@ public sealed class MainWindow : Window
     private readonly ComboBox _encoderCombo = ObsidianTheme.CreateDarkComboBox(32);
     private readonly ComboBox _audioDeviceCombo = ObsidianTheme.CreateDarkComboBox(32);
     private readonly ComboBox _transportCombo = ObsidianTheme.CreateDarkComboBox(32);
+    private readonly ComboBox _languageCombo = ObsidianTheme.CreateDarkComboBox(32);
     private readonly CheckBox _inputCheck;
     private readonly CheckBox _autoTouchKbCheck;
     private readonly CheckBox _trayCheck;
@@ -78,6 +80,7 @@ public sealed class MainWindow : Window
     public MainWindow(bool startMinimized = false)
     {
         _settings = AppSettings.Load();
+        LumaDesk.Localization.L10n.SetLanguage(_settings.Language);
         _settings.StartWithWindows = WindowsStartupHelper.IsEnabled();
         _coordinator = new StreamingCoordinator(_settings);
         _tray = new TrayController(
@@ -113,7 +116,7 @@ public sealed class MainWindow : Window
         });
 
         _audioToggleBtn = ObsidianTheme.CreateRoundedButton(
-            "Áudio: OFF",
+            LumaDesk.Localization.L10n.T("audio_off"),
             ObsidianTheme.BgElevated,
             ObsidianTheme.TextSecondary,
             cornerRadius: 10,
@@ -126,12 +129,12 @@ public sealed class MainWindow : Window
             SyncControlsFromSettings();
         };
 
-        _autoConnectCheck = ObsidianTheme.CreateDarkCheckBox("Auto-conectar", _settings.AutoConnect);
+        _autoConnectCheck = ObsidianTheme.CreateDarkCheckBox(LumaDesk.Localization.L10n.T("auto_connect"), _settings.AutoConnect);
         _autoConnectCheck.Checked += (_, _) => SavePref(() => _settings.AutoConnect = true);
         _autoConnectCheck.Unchecked += (_, _) => SavePref(() => _settings.AutoConnect = false);
 
         _heroBtn = ObsidianTheme.CreateRoundedButton(
-            "Aguardando tablet...",
+            LumaDesk.Localization.L10n.T("waiting_tablet"),
             ObsidianTheme.AccentHeroGradient,
             ObsidianTheme.BgCanvas,
             cornerRadius: 12,
@@ -141,11 +144,11 @@ public sealed class MainWindow : Window
         _heroBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         _heroBtn.Click += (_, _) => OnHeroClicked();
 
-        _inputCheck = ObsidianTheme.CreateDarkCheckBox("Aceitar toque, caneta e teclado do tablet", _settings.InputEnabled);
+        _inputCheck = ObsidianTheme.CreateDarkCheckBox(LumaDesk.Localization.L10n.T("input_check"), _settings.InputEnabled);
         _inputCheck.Checked += (_, _) => SavePref(() => _settings.InputEnabled = true);
         _inputCheck.Unchecked += (_, _) => SavePref(() => _settings.InputEnabled = false);
 
-        _autoTouchKbCheck = ObsidianTheme.CreateDarkCheckBox("Abrir teclado na tela do Windows ao tocar", _settings.AutoTouchKeyboard);
+        _autoTouchKbCheck = ObsidianTheme.CreateDarkCheckBox(LumaDesk.Localization.L10n.T("touch_kb_check"), _settings.AutoTouchKeyboard);
         _autoTouchKbCheck.Checked += (_, _) =>
         {
             if (_suppressEvents) return;
@@ -159,11 +162,11 @@ public sealed class MainWindow : Window
             _coordinator.NotifySettingsSync();
         };
 
-        _trayCheck = ObsidianTheme.CreateDarkCheckBox("Minimizar para a bandeja ao transmitir/fechar", _settings.MinimizeToTray);
+        _trayCheck = ObsidianTheme.CreateDarkCheckBox(LumaDesk.Localization.L10n.T("tray_check"), _settings.MinimizeToTray);
         _trayCheck.Checked += (_, _) => SavePref(() => _settings.MinimizeToTray = true);
         _trayCheck.Unchecked += (_, _) => SavePref(() => _settings.MinimizeToTray = false);
 
-        _startWithWindowsCheck = ObsidianTheme.CreateDarkCheckBox("Iniciar junto com o Windows (Zero-ADM)", _settings.StartWithWindows);
+        _startWithWindowsCheck = ObsidianTheme.CreateDarkCheckBox(LumaDesk.Localization.L10n.T("startup_check"), _settings.StartWithWindows);
         _startWithWindowsCheck.Checked += (_, _) =>
         {
             if (_suppressEvents) return;
@@ -308,7 +311,7 @@ public sealed class MainWindow : Window
         _discovery.SetIdentity(_settings.ClientId, Environment.MachineName);
         _discovery.SetHintIp(_settings.LastIp);
         _discovery.Start();
-        AppendLog($"[LumaDesk] v{LumaDesk.Update.AppUpdater.GetCurrentVersion()} pronto • modo 100% Zero-ADM ativo • pareamento protegido por PIN.");
+        AppendLog(L10n.T("ready_log", LumaDesk.Update.AppUpdater.GetCurrentVersion()));
         _ = CheckForUpdatesAsync(silent: true);
     }
 
@@ -342,7 +345,7 @@ public sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
             {
-                Text = "v1.0 • Zero-ADM",
+                Text = $"v{LumaDesk.Update.AppUpdater.GetCurrentVersion()} • Zero-Admin",
                 FontSize = 10,
                 FontWeight = FontWeights.Medium,
                 Foreground = ObsidianTheme.TextMuted
@@ -353,7 +356,7 @@ public sealed class MainWindow : Window
         var winButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         WindowChrome.SetIsHitTestVisibleInChrome(winButtons, true);
 
-        var logTopBtn = CreateCaptionButton("Log", "Abrir log de diagnóstico");
+        var logTopBtn = CreateCaptionButton("Log", L10n.T("tip_log"));
         logTopBtn.Click += (_, _) =>
         {
             _advancedExpanded = true;
@@ -361,15 +364,15 @@ public sealed class MainWindow : Window
             _logExpanded = !_logExpanded;
             _logContainer.Visibility = _logExpanded ? Visibility.Visible : Visibility.Collapsed;
         };
-        var gearBtn = CreateCaptionButton("⚙", "Ajustes avançados");
+        var gearBtn = CreateCaptionButton("⚙", L10n.T("tip_settings"));
         gearBtn.Click += (_, _) =>
         {
             _advancedExpanded = !_advancedExpanded;
             _advancedPanel.Visibility = _advancedExpanded ? Visibility.Visible : Visibility.Collapsed;
         };
-        var minBtn = CreateCaptionButton("—", "Minimizar");
+        var minBtn = CreateCaptionButton("—", L10n.T("tip_minimize"));
         minBtn.Click += (_, _) => WindowState = WindowState.Minimized;
-        var closeBtn = CreateCaptionButton("✕", _settings.MinimizeToTray ? "Ocultar na bandeja" : "Fechar");
+        var closeBtn = CreateCaptionButton("✕", L10n.T("tip_close"));
         closeBtn.Click += (_, _) => Close();
 
         winButtons.Children.Add(logTopBtn);
@@ -388,7 +391,7 @@ public sealed class MainWindow : Window
         tabletTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var tabletInfo = new StackPanel();
-        tabletInfo.Children.Add(ObsidianTheme.CreateSectionLabel("Tablet"));
+        tabletInfo.Children.Add(ObsidianTheme.CreateSectionLabel(L10n.T("tablet_section")));
         tabletInfo.Children.Add(_tabletTitle);
         tabletInfo.Children.Add(_tabletSubtitle);
         tabletTop.Children.Add(tabletInfo);
@@ -406,7 +409,7 @@ public sealed class MainWindow : Window
             border: ObsidianTheme.BorderSubtle,
             fontSize: 11);
         manualBtn.Margin = new Thickness(8, 0, 0, 0);
-        manualBtn.ToolTip = "Digitar IP manualmente";
+        manualBtn.ToolTip = L10n.T("ip_placeholder");
         manualBtn.Click += (_, _) =>
         {
             _manualIpExpanded = !_manualIpExpanded;
@@ -451,7 +454,7 @@ public sealed class MainWindow : Window
             }
         };
         var applyIpBtn = ObsidianTheme.CreateRoundedButton(
-            "Conectar",
+            L10n.T("connect"),
             ObsidianTheme.AccentSoft,
             ObsidianTheme.Accent,
             cornerRadius: 8,
@@ -468,7 +471,7 @@ public sealed class MainWindow : Window
 
         // 3. Card do Monitor
         var monStack = new StackPanel();
-        monStack.Children.Add(ObsidianTheme.CreateSectionLabel("Monitor para estender"));
+        monStack.Children.Add(ObsidianTheme.CreateSectionLabel(L10n.T("monitor_section")));
         var monRow = new Grid();
         monRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         monRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -491,7 +494,6 @@ public sealed class MainWindow : Window
             fontSize: 15);
         refreshBtn.Height = 34;
         refreshBtn.Margin = new Thickness(8, 0, 0, 0);
-        refreshBtn.ToolTip = "Atualizar lista de monitores";
         refreshBtn.Click += (_, _) => { LoadMonitors(); LoadAudioDevices(); };
         Grid.SetColumn(refreshBtn, 1);
         monRow.Children.Add(refreshBtn);
@@ -502,15 +504,16 @@ public sealed class MainWindow : Window
         // 4. Barra rápida: Qualidade + Áudio + Auto-conectar
         var quickCardStack = new StackPanel();
         var qualHeader = new Grid { Margin = new Thickness(0, 0, 0, 6) };
-        qualHeader.Children.Add(ObsidianTheme.CreateSectionLabel("Qualidade"));
+        qualHeader.Children.Add(ObsidianTheme.CreateSectionLabel(L10n.T("quality_section")));
         quickCardStack.Children.Add(qualHeader);
 
         var qualGrid = new UniformGridCompat();
+        string[] qualKeys = ["q_low", "q_med", "q_high", "q_ultra"];
         for (int i = 0; i < AppSettings.QualityPresets.Length; i++)
         {
             int idx = i;
             var btn = ObsidianTheme.CreateRoundedButton(
-                AppSettings.QualityPresets[i].Label,
+                L10n.T(qualKeys[i]),
                 ObsidianTheme.BgElevated,
                 ObsidianTheme.TextSecondary,
                 cornerRadius: 9,
@@ -540,7 +543,7 @@ public sealed class MainWindow : Window
         subQuickRow.Children.Add(_autoConnectCheck);
         quickCardStack.Children.Add(subQuickRow);
 
-        var engineLabel = ObsidianTheme.CreateSectionLabel("Motor de vídeo (100% nativo Zero-ADM)");
+        var engineLabel = ObsidianTheme.CreateSectionLabel(L10n.T("engine_section"));
         engineLabel.Margin = new Thickness(0, 11, 0, 4);
         quickCardStack.Children.Add(engineLabel);
         quickCardStack.Children.Add(_engineCombo);
@@ -561,7 +564,7 @@ public sealed class MainWindow : Window
     private Border BuildAdvancedPanel()
     {
         var panel = new StackPanel();
-        panel.Children.Add(ObsidianTheme.CreateSectionLabel("Ajustes avançados"));
+        panel.Children.Add(ObsidianTheme.CreateSectionLabel(L10n.T("tip_settings")));
 
         var grid = new Grid { Margin = new Thickness(0, 2, 0, 10) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -569,19 +572,14 @@ public sealed class MainWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         for (int r = 0; r < 4; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        AddLabeled(grid, 0, 0, "Codec", _codecCombo);
-        AddLabeled(grid, 0, 2, "FPS", _fpsCombo);
-        AddLabeled(grid, 1, 0, "Latência", _latencyCombo);
-        AddLabeled(grid, 1, 2, "Captura", _captureCombo);
-        AddLabeled(grid, 2, 0, "Encoder", _encoderCombo);
-        AddLabeled(grid, 2, 2, "Saída de áudio", _audioDeviceCombo);
-        var transportContainer = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
-        transportContainer.Children.Add(ObsidianTheme.CreateSectionLabel("Transporte de vídeo"));
-        transportContainer.Children.Add(_transportCombo);
-        Grid.SetRow(transportContainer, 3);
-        Grid.SetColumn(transportContainer, 0);
-        Grid.SetColumnSpan(transportContainer, 3);
-        grid.Children.Add(transportContainer);
+        AddLabeled(grid, 0, 0, L10n.T("codec_label"), _codecCombo);
+        AddLabeled(grid, 0, 2, L10n.T("fps_label"), _fpsCombo);
+        AddLabeled(grid, 1, 0, L10n.T("latency_label"), _latencyCombo);
+        AddLabeled(grid, 1, 2, L10n.T("capture_label"), _captureCombo);
+        AddLabeled(grid, 2, 0, L10n.T("encoder_label"), _encoderCombo);
+        AddLabeled(grid, 2, 2, L10n.T("audio_device_label"), _audioDeviceCombo);
+        AddLabeled(grid, 3, 0, L10n.T("transport_label"), _transportCombo);
+        AddLabeled(grid, 3, 2, L10n.T("language_label"), _languageCombo);
         panel.Children.Add(grid);
 
         _inputCheck.Margin = new Thickness(0, 2, 0, 6);
@@ -595,7 +593,7 @@ public sealed class MainWindow : Window
 
         var toolsRow = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
         var adbBtn = ObsidianTheme.CreateRoundedButton(
-            "USB ADB",
+            L10n.T("btn_adb"),
             ObsidianTheme.BgElevated,
             ObsidianTheme.TextSecondary,
             cornerRadius: 8,
@@ -620,7 +618,7 @@ public sealed class MainWindow : Window
         };
 
         var diagBtn = ObsidianTheme.CreateRoundedButton(
-            "Diagnóstico",
+            L10n.T("btn_diag"),
             ObsidianTheme.BgElevated,
             ObsidianTheme.TextSecondary,
             cornerRadius: 8,
@@ -635,7 +633,7 @@ public sealed class MainWindow : Window
         };
 
         var copyLogBtn = ObsidianTheme.CreateRoundedButton(
-            "Copiar log",
+            L10n.T("btn_copy_log"),
             ObsidianTheme.BgElevated,
             ObsidianTheme.Accent,
             cornerRadius: 8,
@@ -648,13 +646,13 @@ public sealed class MainWindow : Window
             try
             {
                 Clipboard.SetText(_logBox.Text);
-                AppendLog("[LumaDesk] Log copiado para a área de transferência.");
+                AppendLog("[LumaDesk] Log copied to clipboard.");
             }
             catch { }
         };
 
         var forgetPinsBtn = ObsidianTheme.CreateRoundedButton(
-            "Esquecer PINs",
+            L10n.T("btn_forget_pins"),
             ObsidianTheme.BgElevated,
             ObsidianTheme.Danger,
             cornerRadius: 8,
@@ -666,11 +664,11 @@ public sealed class MainWindow : Window
         {
             _settings.TrustedTablets.Clear();
             _settings.Save();
-            AppendLog("[LumaDesk] Pareamentos salvos removidos — próximo acesso pedirá PIN.");
+            AppendLog(L10n.T("pins_cleared"));
         };
 
         var checkUpdateBtn = ObsidianTheme.CreateRoundedButton(
-            "Atualização",
+            L10n.T("btn_update_check"),
             ObsidianTheme.BgElevated,
             ObsidianTheme.TextSecondary,
             cornerRadius: 8,
@@ -780,8 +778,8 @@ public sealed class MainWindow : Window
             _coordinator.ApplyLiveSettings();
         };
 
-        _engineCombo.Items.Add("Nativo DXGI + GPU HW (Estilo Sunshine — Recomendado)");
-        _engineCombo.Items.Add("FFmpeg (Compatibilidade)");
+        _engineCombo.Items.Add("Native DXGI + GPU HW (Sunshine-style — Recommended)");
+        _engineCombo.Items.Add("FFmpeg (Compatibility)");
         _engineCombo.SelectionChanged += (_, _) =>
         {
             if (_suppressEvents) return;
@@ -789,6 +787,40 @@ public sealed class MainWindow : Window
             _settings.Save();
             _coordinator.ApplyLiveSettings();
         };
+
+        foreach (var opt in L10n.Options) _languageCombo.Items.Add(opt);
+        _languageCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents || _languageCombo.SelectedItem is not LanguageOption opt) return;
+            _settings.Language = opt.Code;
+            _settings.Save();
+            L10n.SetLanguage(opt.Code);
+            ApplyLanguageToControls();
+        };
+    }
+
+    private void ApplyLanguageToControls()
+    {
+        string[] qualKeys = ["q_low", "q_med", "q_high", "q_ultra"];
+        for (int i = 0; i < _qualityButtons.Length && i < qualKeys.Length; i++)
+        {
+            _qualityButtons[i].Content = L10n.T(qualKeys[i]);
+        }
+        _audioToggleBtn.Content = _settings.AudioEnabled ? L10n.T("audio_on") : L10n.T("audio_off");
+        _autoConnectCheck.Content = L10n.T("auto_connect");
+        _inputCheck.Content = L10n.T("input_check");
+        _autoTouchKbCheck.Content = L10n.T("touch_kb_check");
+        _trayCheck.Content = L10n.T("tray_check");
+        _startWithWindowsCheck.Content = L10n.T("startup_check");
+        _updateBtn.Content = L10n.T("update_now");
+        if (_coordinator.IsActive)
+        {
+            _heroBtn.Content = L10n.T("disconnect");
+        }
+        else
+        {
+            UpdateTabletCardUI();
+        }
     }
 
     private void LoadMonitors()
@@ -832,7 +864,7 @@ public sealed class MainWindow : Window
             _qualityButtons[i].BorderBrush = active ? ObsidianTheme.Accent : ObsidianTheme.BorderSubtle;
         }
 
-        _audioToggleBtn.Content = _settings.AudioEnabled ? "Áudio: ON" : "Áudio: OFF";
+        _audioToggleBtn.Content = _settings.AudioEnabled ? L10n.T("audio_on") : L10n.T("audio_off");
         _audioToggleBtn.Background = _settings.AudioEnabled ? ObsidianTheme.AccentSoft : ObsidianTheme.BgElevated;
         _audioToggleBtn.Foreground = _settings.AudioEnabled ? ObsidianTheme.Accent : ObsidianTheme.TextSecondary;
         _audioToggleBtn.BorderBrush = _settings.AudioEnabled ? ObsidianTheme.Accent : ObsidianTheme.BorderSubtle;
@@ -849,6 +881,7 @@ public sealed class MainWindow : Window
         _encoderCombo.SelectedIndex = Math.Clamp(_settings.EncoderChoice, 0, 4);
         _transportCombo.SelectedIndex = Math.Clamp(_settings.TransportMode, 0, 2);
         _engineCombo.SelectedIndex = Math.Clamp(_settings.EngineMode, 0, 1);
+        _languageCombo.SelectedIndex = L10n.IndexOfOption(_settings.Language);
         _suppressEvents = false;
     }
 
@@ -896,7 +929,7 @@ public sealed class MainWindow : Window
         if (requestedByTablet != null && !_coordinator.IsActive)
         {
             _userManuallyDisconnected = false;
-            AppendLog($"[LumaDesk] Solicitação de conexão recebida de {requestedByTablet.DeviceName} ({requestedByTablet.Ip}).");
+            AppendLog($"[LumaDesk] Connection request from {requestedByTablet.DeviceName} ({requestedByTablet.Ip}).");
             StartSelectedSession();
             return;
         }
@@ -928,7 +961,7 @@ public sealed class MainWindow : Window
 
             if (!_coordinator.IsActive)
             {
-                _heroBtn.Content = "Conectar agora";
+                _heroBtn.Content = L10n.T("connect_now");
                 _heroBtn.IsEnabled = true;
                 _heroBtn.Background = ObsidianTheme.AccentHeroGradient;
                 _heroBtn.Foreground = ObsidianTheme.BgCanvas;
@@ -936,15 +969,15 @@ public sealed class MainWindow : Window
         }
         else
         {
-            _tabletTitle.Text = "Aguardando tablet...";
-            _tabletSubtitle.Text = "Mesma rede Wi-Fi ou cabo USB-C (Ancoragem USB) — ou digite o IP abaixo";
+            _tabletTitle.Text = L10n.T("waiting_tablet");
+            _tabletSubtitle.Text = L10n.T("waiting_tablet_sub");
             _transportBadge.Visibility = Visibility.Collapsed;
 
             if (!_coordinator.IsActive)
             {
                 var typed = _ipBox.Text.Trim();
                 bool hasTyped = LumaDesk.Protocol.HostPortParser.TryParse(typed, _settings.Port, out var parsedHost, out _);
-                _heroBtn.Content = hasTyped ? $"Conectar em {parsedHost}" : "Procurando tablet...";
+                _heroBtn.Content = hasTyped ? L10n.T("connect_to", parsedHost) : L10n.T("searching_tablet");
                 _heroBtn.IsEnabled = hasTyped;
                 _heroBtn.Background = hasTyped ? ObsidianTheme.AccentHeroGradient : ObsidianTheme.BgElevated;
                 _heroBtn.Foreground = hasTyped ? ObsidianTheme.BgCanvas : ObsidianTheme.TextSecondary;
@@ -957,13 +990,13 @@ public sealed class MainWindow : Window
         var raw = _ipBox.Text.Trim();
         if (!LumaDesk.Protocol.HostPortParser.TryParse(raw, LumaDesk.Protocol.LumaFrameProtocol.DefaultMediaPort, out var host, out var port))
         {
-            _telemetryText.Text = "IP inválido. Ex.: 192.168.0.105";
+            _telemetryText.Text = L10n.T("ip_placeholder");
             _telemetryText.Foreground = ObsidianTheme.Warning;
             return;
         }
         _settings.Port = port;
         _discovery.SetHintIp(host);
-        SetManualEndpoint(host, port, TabletTransportKind.Manual, "Tablet (IP manual)");
+        SetManualEndpoint(host, port, TabletTransportKind.Manual, "Tablet (Manual IP)");
         StartSelectedSession();
     }
 
@@ -995,7 +1028,7 @@ public sealed class MainWindow : Window
             if (LumaDesk.Protocol.HostPortParser.TryParse(raw, LumaDesk.Protocol.LumaFrameProtocol.DefaultMediaPort, out var host, out var port))
             {
                 _discovery.SetHintIp(host);
-                SetManualEndpoint(host, port, TabletTransportKind.Manual, "Tablet (IP manual)");
+                SetManualEndpoint(host, port, TabletTransportKind.Manual, "Tablet (Manual IP)");
             }
         }
         StartSelectedSession();
@@ -1029,26 +1062,26 @@ public sealed class MainWindow : Window
         try
         {
             if (silent) await Task.Delay(2000);
-            else AppendLog("[Update] Verificando atualizações no GitHub...");
+            else AppendLog("[Update] Checking GitHub releases...");
 
             var info = await LumaDesk.Update.AppUpdater.CheckForUpdateAsync();
             if (info != null)
             {
                 _pendingUpdate = info;
-                _updateText.Text = $"Nova versão v{info.LatestVersion} disponível (atual v{info.CurrentVersion})";
-                _updateBtn.Content = "Atualizar agora";
+                _updateText.Text = L10n.T("update_available", info.LatestVersion, info.CurrentVersion);
+                _updateBtn.Content = L10n.T("update_now");
                 _updateBtn.IsEnabled = true;
                 _updateBanner.Visibility = Visibility.Visible;
-                AppendLog($"[Update] Nova versão v{info.LatestVersion} disponível no GitHub!");
+                AppendLog($"[Update] v{info.LatestVersion} available on GitHub!");
             }
             else if (!silent)
             {
-                AppendLog($"[Update] Você já está na versão mais recente (v{LumaDesk.Update.AppUpdater.GetCurrentVersion()}).");
+                AppendLog(L10n.T("up_to_date", LumaDesk.Update.AppUpdater.GetCurrentVersion()));
             }
         }
         catch (Exception ex)
         {
-            if (!silent) AppendLog($"[Update] Falha ao verificar atualizações: {ex.Message}");
+            if (!silent) AppendLog($"[Update] Check failed: {ex.Message}");
         }
     }
 
@@ -1058,30 +1091,29 @@ public sealed class MainWindow : Window
         if (update == null) return;
 
         _updateBtn.IsEnabled = false;
-        _updateBtn.Content = "Baixando...";
+        _updateBtn.Content = L10n.T("downloading");
         try
         {
             var started = await LumaDesk.Update.AppUpdater.DownloadAndApplyUpdateAsync(
                 update,
-                pct => Dispatcher.Invoke(() => _updateBtn.Content = $"Baixando {pct}%"));
+                pct => Dispatcher.Invoke(() => _updateBtn.Content = L10n.T("downloading_pct", pct)));
             if (started)
             {
-                _updateText.Text = "Aplicando atualização e reiniciando...";
-                AppendLog($"[Update] Atualizando para v{update.LatestVersion}...");
+                AppendLog($"[Update] Updating to v{update.LatestVersion}...");
                 ExitCompletely();
             }
             else
             {
                 _updateBtn.IsEnabled = true;
-                _updateBtn.Content = "Tentar novamente";
-                AppendLog("[Update] Não foi possível preparar a substituição do executável.");
+                _updateBtn.Content = L10n.T("retry");
+                AppendLog("[Update] Could not prepare executable replacement.");
             }
         }
         catch (Exception ex)
         {
             _updateBtn.IsEnabled = true;
-            _updateBtn.Content = "Tentar novamente";
-            AppendLog($"[Update] Erro ao baixar atualização: {ex.Message}");
+            _updateBtn.Content = L10n.T("retry");
+            AppendLog($"[Update] Download error: {ex.Message}");
         }
     }
 
@@ -1093,7 +1125,7 @@ public sealed class MainWindow : Window
 
         if (snap.IsActive)
         {
-            _heroBtn.Content = "Desconectar";
+            _heroBtn.Content = L10n.T("disconnect");
             _heroBtn.IsEnabled = true;
             _heroBtn.Background = ObsidianTheme.DangerSoft;
             _heroBtn.Foreground = ObsidianTheme.Danger;
@@ -1112,7 +1144,7 @@ public sealed class MainWindow : Window
         if (snap.IsConnected && _settings.MinimizeToTray && IsVisible)
         {
             Hide();
-            _tray.ShowBalloon("LumaDesk conectado", snap.TelemetryText);
+            _tray.ShowBalloon("LumaDesk", snap.TelemetryText);
         }
     }
 

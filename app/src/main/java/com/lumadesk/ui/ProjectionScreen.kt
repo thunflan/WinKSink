@@ -583,6 +583,7 @@ fun ProjectionScreen(
                     }
 
                     // Botões rápidos: Áudio, Proporção, Barra de Atalhos
+                    val lang by com.lumadesk.i18n.L10n.resolvedLang.collectAsState()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -590,14 +591,14 @@ fun ProjectionScreen(
                         QuickToggleTile(
                             modifier = Modifier.weight(1f),
                             icon = if (state.audioEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                            label = if (state.audioEnabled) "Áudio ON" else "Áudio OFF",
+                            label = if (state.audioEnabled) com.lumadesk.i18n.L10n.t("audio_on", lang) else com.lumadesk.i18n.L10n.t("audio_off", lang),
                             active = state.audioEnabled,
                             onClick = onToggleAudio
                         )
                         QuickToggleTile(
                             modifier = Modifier.weight(1f),
                             icon = if (state.fitScreen) Icons.Rounded.FitScreen else Icons.Rounded.AspectRatio,
-                            label = if (state.fitScreen) "Preencher" else "Original",
+                            label = if (state.fitScreen) com.lumadesk.i18n.L10n.t("fill", lang) else com.lumadesk.i18n.L10n.t("fit", lang),
                             active = state.fitScreen,
                             onClick = { onFitScreenChange(!state.fitScreen) }
                         )
@@ -610,7 +611,7 @@ fun ProjectionScreen(
                         QuickToggleTile(
                             modifier = Modifier.weight(1f),
                             icon = Icons.Rounded.Keyboard,
-                            label = if (state.showShortcutBar) "Atalhos ON" else "Atalhos",
+                            label = if (state.showShortcutBar) "${com.lumadesk.i18n.L10n.t("shortcuts", lang)} ON" else com.lumadesk.i18n.L10n.t("shortcuts", lang),
                             active = state.showShortcutBar,
                             onClick = onToggleShortcutBar
                         )
@@ -633,14 +634,14 @@ fun ProjectionScreen(
                         QuickToggleTile(
                             modifier = Modifier.weight(1f),
                             icon = Icons.Rounded.Keyboard,
-                            label = if (state.autoTouchKeyboard) "Teclado Auto" else "Teclado OFF",
+                            label = if (state.autoTouchKeyboard) com.lumadesk.i18n.L10n.t("auto_kb_on", lang) else com.lumadesk.i18n.L10n.t("auto_kb_off", lang),
                             active = state.autoTouchKeyboard,
                             onClick = onToggleAutoTouchKeyboard
                         )
                         QuickToggleTile(
                             modifier = Modifier.weight(1f),
                             icon = Icons.Rounded.Keyboard,
-                            label = "Teclado Win",
+                            label = com.lumadesk.i18n.L10n.t("win_kb", lang),
                             active = false,
                             onClick = {
                                 onToggleWindowsKeyboard()
@@ -652,7 +653,7 @@ fun ProjectionScreen(
                     HorizontalDivider(color = ObsidianColors.BorderSubtle)
 
                     // Qualidade
-                    SectionLabel("Qualidade")
+                    SectionLabel("Quality")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -668,7 +669,7 @@ fun ProjectionScreen(
                     }
 
                     // FPS
-                    SectionLabel("Taxa de quadros")
+                    SectionLabel("FPS")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -684,12 +685,12 @@ fun ProjectionScreen(
                     }
 
                     // Latência
-                    SectionLabel("Modo de latência")
+                    SectionLabel("Latency")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf(0 to "Zero", 1 to "Equil.", 2 to "Estável").forEach { (mode, label) ->
+                        listOf(0 to "Zero", 1 to "Balanced", 2 to "Stable").forEach { (mode, label) ->
                             ObsidianChip(
                                 modifier = Modifier.weight(1f),
                                 label = label,
@@ -722,7 +723,7 @@ fun ProjectionScreen(
                     }
 
                     // Modo de toque detalhado
-                    SectionLabel("Entrada por dedo")
+                    SectionLabel("Touch")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -759,7 +760,7 @@ fun ProjectionScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Pausar / Desconectar",
+                            text = com.lumadesk.i18n.L10n.t("disconnect", lang),
                             color = ObsidianColors.Danger,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold

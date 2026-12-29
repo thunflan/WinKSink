@@ -31,6 +31,7 @@ public sealed class AppSettings
     public bool InputEnabled { get; set; } = true;
     public bool AutoTouchKeyboard { get; set; } = false;
     public bool StartWithWindows { get; set; } = false;
+    public string Language { get; set; } = "auto";
     public string ClientId { get; set; } = "";
     public Dictionary<string, string> TrustedTablets { get; set; } = new();
 

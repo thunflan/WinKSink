@@ -32,10 +32,11 @@ public sealed class MainWindow : Window
     private readonly ComboBox _qualityCombo = new();
     private readonly ComboBox _fpsCombo = new();
     private readonly ComboBox _codecCombo = new();
-    private readonly CheckBox _autoConnectCheck = new() { Content = "Auto-conectar (pareados)" };
+    private readonly ComboBox _languageCombo = new();
+    private readonly CheckBox _autoConnectCheck = new() { Content = "Auto-connect (paired)" };
     private readonly Button _heroBtn = new()
     {
-        Content = "Aguardando tablet...",
+        Content = "Waiting for tablet...",
         HorizontalAlignment = HorizontalAlignment.Stretch,
         HorizontalContentAlignment = HorizontalAlignment.Center,
         Padding = new Thickness(0, 11),
@@ -59,11 +60,12 @@ public sealed class MainWindow : Window
     };
     private readonly Border _updateBanner;
     private readonly TextBlock _updateText = new() { FontSize = 12, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(Color.Parse("#22D3EE")), VerticalAlignment = VerticalAlignment.Center };
-    private readonly Button _updateBtn = new() { Content = "Atualizar", Padding = new Thickness(12, 5) };
+    private readonly Button _updateBtn = new() { Content = "Update", Padding = new Thickness(12, 5) };
 
     public MainWindow()
     {
         _settings = DesktopSettings.Load();
+        LumaDesk.Localization.L10n.SetLanguage(_settings.Language);
         _coordinator = new DesktopStreamingCoordinator(_settings);
 
         var osName = OperatingSystem.IsMacOS() ? "macOS" : "Linux";
@@ -119,7 +121,7 @@ public sealed class MainWindow : Window
         _discovery.SetIdentity(_settings.ClientId, Environment.MachineName);
         _discovery.SetHintIp(_settings.LastIp);
         _discovery.Start();
-        AppendLog($"[LumaDesk {osName}] v{DesktopAppUpdater.GetCurrentVersion()} pronto • pareamento protegido por PIN.");
+        AppendLog(LumaDesk.Localization.L10n.T("ready_log", DesktopAppUpdater.GetCurrentVersion()));
         _ = CheckUpdateAsync(silent: true);
     }
 
@@ -156,15 +158,16 @@ public sealed class MainWindow : Window
 
         // Card Tablet
         var tabletCard = new StackPanel { Spacing = 6 };
-        tabletCard.Children.Add(SectionLabel("TABLET / RECEPTOR"));
+        tabletCard.Children.Add(SectionLabel(LumaDesk.Localization.L10n.T("tablet_section").ToUpperInvariant()));
         tabletCard.Children.Add(_tabletTitle);
         tabletCard.Children.Add(_tabletSub);
         tabletCard.Children.Add(_tabletPicker);
 
         var ipRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,Auto") };
+        _ipBox.Watermark = LumaDesk.Localization.L10n.T("ip_placeholder");
         _ipBox.Text = _settings.LastIp;
         ipRow.Children.Add(_ipBox);
-        var ipBtn = new Button { Content = "Usar IP", Padding = new Thickness(12, 6) };
+        var ipBtn = new Button { Content = LumaDesk.Localization.L10n.T("use_ip"), Padding = new Thickness(12, 6) };
         ipBtn.Click += (_, _) => ApplyManualIp();
         Grid.SetColumn(ipBtn, 2);
         ipRow.Children.Add(ipBtn);
@@ -173,7 +176,7 @@ public sealed class MainWindow : Window
 
         // Card Monitor e Qualidade
         var cfgCard = new StackPanel { Spacing = 8 };
-        cfgCard.Children.Add(SectionLabel("TELA E QUALIDADE"));
+        cfgCard.Children.Add(SectionLabel($"{LumaDesk.Localization.L10n.T("monitor_section")} & {LumaDesk.Localization.L10n.T("quality_section")}".ToUpperInvariant()));
         cfgCard.Children.Add(_monitorCombo);
 
         var qRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*,8,*") };
@@ -183,6 +186,7 @@ public sealed class MainWindow : Window
         Grid.SetColumn(_codecCombo, 4);
         qRow.Children.Add(_codecCombo);
         cfgCard.Children.Add(qRow);
+        _autoConnectCheck.Content = LumaDesk.Localization.L10n.T("auto_connect_paired");
         cfgCard.Children.Add(_autoConnectCheck);
         root.Children.Add(Card(cfgCard));
 
@@ -193,19 +197,21 @@ public sealed class MainWindow : Window
         root.Children.Add(_heroBtn);
         root.Children.Add(_telemetryText);
 
-        // Ferramentas e log
-        var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var forgetBtn = new Button { Content = "Esquecer PINs", FontSize = 11.5, Padding = new Thickness(10, 5) };
+        // Ferramentas, idioma e log
+        var tools = new WrapPanel { Orientation = Orientation.Horizontal };
+        var forgetBtn = new Button { Content = LumaDesk.Localization.L10n.T("btn_forget_pins"), FontSize = 11.5, Padding = new Thickness(10, 5), Margin = new Thickness(0, 0, 8, 6) };
         forgetBtn.Click += (_, _) =>
         {
             _settings.TrustedTablets.Clear();
             _settings.Save();
-            AppendLog("[LumaDesk] Pareamentos salvos removidos.");
+            AppendLog(LumaDesk.Localization.L10n.T("pins_cleared"));
         };
-        var updCheckBtn = new Button { Content = "Atualização", FontSize = 11.5, Padding = new Thickness(10, 5) };
+        var updCheckBtn = new Button { Content = LumaDesk.Localization.L10n.T("btn_update_check"), FontSize = 11.5, Padding = new Thickness(10, 5), Margin = new Thickness(0, 0, 8, 6) };
         updCheckBtn.Click += async (_, _) => await CheckUpdateAsync(silent: false);
+        _languageCombo.Margin = new Thickness(0, 0, 8, 6);
         tools.Children.Add(forgetBtn);
         tools.Children.Add(updCheckBtn);
+        tools.Children.Add(_languageCombo);
         root.Children.Add(tools);
         root.Children.Add(_logBox);
 
@@ -218,6 +224,16 @@ public sealed class MainWindow : Window
         foreach (var fps in new[] { 30, 60, 90, 120 }) _fpsCombo.Items.Add($"{fps} FPS");
         _codecCombo.Items.Add("H.264");
         _codecCombo.Items.Add("HEVC");
+        foreach (var lang in LumaDesk.Localization.L10n.Options) _languageCombo.Items.Add(lang);
+        _languageCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressEvents || _languageCombo.SelectedItem is not LumaDesk.Localization.LanguageOption opt) return;
+            _settings.Language = opt.Code;
+            _settings.Save();
+            LumaDesk.Localization.L10n.SetLanguage(opt.Code);
+            _autoConnectCheck.Content = LumaDesk.Localization.L10n.T("auto_connect_paired");
+            UpdateTabletUi();
+        };
 
         _qualityCombo.SelectionChanged += (_, _) =>
         {
@@ -270,6 +286,7 @@ public sealed class MainWindow : Window
         _qualityCombo.SelectedIndex = Math.Clamp(_settings.QualityIndex, 0, DesktopSettings.QualityPresets.Length - 1);
         _fpsCombo.SelectedIndex = Array.IndexOf([30, 60, 90, 120], _settings.Fps) is var i and >= 0 ? i : 1;
         _codecCombo.SelectedIndex = string.Equals(_settings.Codec, "hevc", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        _languageCombo.SelectedIndex = LumaDesk.Localization.L10n.IndexOfOption(_settings.Language);
         _autoConnectCheck.IsChecked = _settings.AutoConnect;
         _suppressEvents = false;
     }
@@ -320,7 +337,7 @@ public sealed class MainWindow : Window
     {
         if (!HostPortParser.TryParse(_ipBox.Text, LumaFrameProtocol.DefaultMediaPort, out var host, out var port))
         {
-            AppendLog("IP inválido.");
+            AppendLog("Invalid IP.");
             return;
         }
         _selectedTablet = new TabletEndpoint("Tablet (Manual)", host, port, LumaFrameProtocol.DefaultControlPort, "—", true, TabletTransportKind.Manual);
@@ -363,19 +380,21 @@ public sealed class MainWindow : Window
         {
             _tabletTitle.Text = $"{_selectedTablet.DeviceName} ({_selectedTablet.TransportLabel})";
             _tabletSub.Text = $"{_selectedTablet.Ip}:{_selectedTablet.MediaPort}";
-            if (!_coordinator.IsActive) _heroBtn.Content = "Conectar agora";
+            if (!_coordinator.IsActive) _heroBtn.Content = LumaDesk.Localization.L10n.T("connect_now");
         }
         else
         {
-            _tabletTitle.Text = "Aguardando tablet na rede...";
-            _tabletSub.Text = "Abra o LumaDesk no tablet ou digite o IP abaixo";
-            if (!_coordinator.IsActive) _heroBtn.Content = "Conectar pelo IP";
+            _tabletTitle.Text = LumaDesk.Localization.L10n.T("waiting_tablet");
+            _tabletSub.Text = LumaDesk.Localization.L10n.T("waiting_tablet_sub");
+            if (!_coordinator.IsActive) _heroBtn.Content = LumaDesk.Localization.L10n.T("connect");
         }
     }
 
     private void OnStateChanged(DesktopSessionSnapshot snap)
     {
-        _heroBtn.Content = snap.IsActive ? "Desconectar" : (_selectedTablet != null ? "Conectar agora" : "Conectar pelo IP");
+        _heroBtn.Content = snap.IsActive
+            ? LumaDesk.Localization.L10n.T("disconnect")
+            : (_selectedTablet != null ? LumaDesk.Localization.L10n.T("connect_now") : LumaDesk.Localization.L10n.T("connect"));
         _telemetryText.Text = string.IsNullOrEmpty(snap.TelemetryText) ? snap.StatusText : snap.TelemetryText;
     }
 
@@ -386,13 +405,14 @@ public sealed class MainWindow : Window
         if (info != null)
         {
             _pendingUpdate = info;
-            _updateText.Text = $"Nova versão v{info.LatestVersion} disponível";
+            _updateText.Text = LumaDesk.Localization.L10n.T("update_available", info.LatestVersion, DesktopAppUpdater.GetCurrentVersion());
+            _updateBtn.Content = LumaDesk.Localization.L10n.T("update_now");
             _updateBanner.IsVisible = true;
-            AppendLog($"[Update] Nova versão v{info.LatestVersion} disponível no GitHub!");
+            AppendLog($"[Update] v{info.LatestVersion} available on GitHub!");
         }
         else if (!silent)
         {
-            AppendLog($"[Update] Já está na versão mais recente (v{DesktopAppUpdater.GetCurrentVersion()}).");
+            AppendLog(LumaDesk.Localization.L10n.T("up_to_date", DesktopAppUpdater.GetCurrentVersion()));
         }
     }
 
@@ -400,7 +420,7 @@ public sealed class MainWindow : Window
     {
         if (_pendingUpdate == null) return;
         _updateBtn.IsEnabled = false;
-        _updateBtn.Content = "Baixando...";
+        _updateBtn.Content = LumaDesk.Localization.L10n.T("downloading");
         try
         {
             var ok = await DesktopAppUpdater.DownloadAndApplyAsync(_pendingUpdate,
