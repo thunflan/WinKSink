@@ -607,7 +607,7 @@ final class LumaReceiverSession: ObservableObject {
     }
 
     private func checkForGitHubUpdate() {
-        guard let url = URL(string: "https://api.github.com/repos/thunflan/WinKSink/releases/latest") else { return }
+        guard let url = URL(string: "https://api.github.com/repos/thunflan/lumadesk/releases/latest") else { return }
         var req = URLRequest(url: url)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"

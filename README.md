@@ -4,10 +4,10 @@
 
 > *Turn your Android tablet, iPhone, or iPad into an ultra-low-latency extended second monitor for Windows, macOS, or Linux — 100% Zero-Admin (no UAC, no drivers, no firewall prompts).*
 
-[![Windows Build](https://github.com/thunflan/WinKSink/actions/workflows/windows-sender-build.yml/badge.svg)](https://github.com/thunflan/WinKSink/actions/workflows/windows-sender-build.yml)
-[![Linux & macOS Build](https://github.com/thunflan/WinKSink/actions/workflows/desktop-sender-build.yml/badge.svg)](https://github.com/thunflan/WinKSink/actions/workflows/desktop-sender-build.yml)
-[![Android Build](https://github.com/thunflan/WinKSink/actions/workflows/android-build.yml/badge.svg)](https://github.com/thunflan/WinKSink/actions/workflows/android-build.yml)
-[![iOS & iPadOS Build](https://github.com/thunflan/WinKSink/actions/workflows/ios-build.yml/badge.svg)](https://github.com/thunflan/WinKSink/actions/workflows/ios-build.yml)
+[![Windows Build](https://github.com/thunflan/lumadesk/actions/workflows/windows-sender-build.yml/badge.svg)](https://github.com/thunflan/lumadesk/actions/workflows/windows-sender-build.yml)
+[![Linux & macOS Build](https://github.com/thunflan/lumadesk/actions/workflows/desktop-sender-build.yml/badge.svg)](https://github.com/thunflan/lumadesk/actions/workflows/desktop-sender-build.yml)
+[![Android Build](https://github.com/thunflan/lumadesk/actions/workflows/android-build.yml/badge.svg)](https://github.com/thunflan/lumadesk/actions/workflows/android-build.yml)
+[![iOS & iPadOS Build](https://github.com/thunflan/lumadesk/actions/workflows/ios-build.yml/badge.svg)](https://github.com/thunflan/lumadesk/actions/workflows/ios-build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22D3EE.svg)](LICENSE)
 
 ---
@@ -47,7 +47,7 @@ O **LumaDesk** inverte a arquitetura: o **tablet/iPad/iPhone atua como servidor*
 ## Como Baixar e Usar
 
 ### 1. Download (GitHub Releases)
-Baixe a versão mais recente na página [**Releases**](https://github.com/thunflan/WinKSink/releases/latest):
+Baixe a versão mais recente na página [**Releases**](https://github.com/thunflan/lumadesk/releases/latest):
 - **Windows:** `LumaDesk-portable-win64.zip` (ou `LumaDesk.exe`)
 - **macOS:** `LumaDesk-macos-arm64.tar.gz` (Apple Silicon) ou `LumaDesk-macos-x64.tar.gz` (Intel)
 - **Linux:** `LumaDesk-linux-x64.tar.gz`

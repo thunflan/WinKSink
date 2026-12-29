@@ -17,14 +17,14 @@ public sealed record ReleaseUpdateInfo(
 
 /// <summary>
 /// Verificador e instalador de atualizações 100% Zero-ADM via GitHub Releases:
-/// - Consulta https://api.github.com/repos/thunflan/WinKSink/releases/latest
+/// - Consulta https://api.github.com/repos/thunflan/lumadesk/releases/latest
 /// - Compara versão semântica com a versão atual do executável
 /// - Baixa LumaDesk.exe (ou .zip portátil) e substitui o executável atual via script em %TEMP% sem UAC.
 /// </summary>
 public static class AppUpdater
 {
     public const string RepoOwner = "thunflan";
-    public const string RepoName = "WinKSink";
+    public const string RepoName = "lumadesk";
     private const string LatestReleaseApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
 
     private static readonly HttpClient Http = CreateHttpClient();

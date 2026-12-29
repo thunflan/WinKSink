@@ -24,12 +24,12 @@ data class AndroidUpdateInfo(
 
 /**
  * Verificador e instalador de atualizações via GitHub Releases para Android:
- * - Consulta https://api.github.com/repos/thunflan/WinKSink/releases/latest
+ * - Consulta https://api.github.com/repos/thunflan/lumadesk/releases/latest
  * - Baixa o APK oficial para cacheDir/updates/ e abre o instalador nativo via FileProvider.
  */
 object AppUpdater {
     private const val REPO_OWNER = "thunflan"
-    private const val REPO_NAME = "WinKSink"
+    private const val REPO_NAME = "lumadesk"
     private const val LATEST_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
 
     fun getCurrentVersion(context: Context): String {

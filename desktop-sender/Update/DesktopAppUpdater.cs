@@ -13,7 +13,7 @@ public sealed record DesktopUpdateInfo(string CurrentVersion, string LatestVersi
 /// </summary>
 public static class DesktopAppUpdater
 {
-    private const string LatestApiUrl = "https://api.github.com/repos/thunflan/WinKSink/releases/latest";
+    private const string LatestApiUrl = "https://api.github.com/repos/thunflan/lumadesk/releases/latest";
     private static readonly HttpClient Http = CreateHttp();
 
     private static HttpClient CreateHttp()
