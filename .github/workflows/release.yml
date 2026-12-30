@@ -96,14 +96,33 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Stamp versionName in build.gradle.kts
+      - name: Stamp versionName and monotonic versionCode in build.gradle.kts
         run: |
-          sed -i 's/versionName = ".*"/versionName = "${{ steps.ver.outputs.version }}"/' app/build.gradle.kts
+          VER="${{ steps.ver.outputs.version }}"
+          IFS='.' read -r MAJ MIN PAT <<< "${VER%%-*}"
+          VCODE=$(( ${MAJ:-1} * 10000 + ${MIN:-0} * 100 + ${PAT:-0} ))
+          sed -i "s/versionCode = [0-9]*/versionCode = $VCODE/" app/build.gradle.kts
+          sed -i "s/versionName = \".*\"/versionName = \"$VER\"/" app/build.gradle.kts
 
-      - name: Build Android APK
+      - name: Build signed Android Release APK
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          gradle testDebugUnitTest assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk LumaDesk-android.apk
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            KS_FILE="$RUNNER_TEMP/lumadesk-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$KS_FILE"
+            export ANDROID_KEYSTORE_PATH="$KS_FILE"
+            gradle testDebugUnitTest assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk LumaDesk-android.apk
+            rm -f "$KS_FILE"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 not set; falling back to debug APK"
+            gradle testDebugUnitTest assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk LumaDesk-android.apk
+          fi
 
       - name: Upload Android release asset
         uses: actions/upload-artifact@v4
